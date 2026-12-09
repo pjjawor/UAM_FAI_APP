@@ -1,0 +1,73 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Stały klucz podpisu z sekretu repozytorium (Settings → Secrets and variables → Actions → DEBUG_KEYSTORE_B64).
+      # Bez niego APK też powstaje, ale każda wersja ma inny podpis i nie zainstaluje się na wierzch poprzedniej.
+      - name: Signing key (from secret)
+        env:
+          KEY_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEY_B64" ]; then
+            echo "$KEY_B64" | base64 -d > app/debug.keystore
+            echo "HAS_KEY=true" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Brak sekretu DEBUG_KEYSTORE_B64 — APK nie zainstaluje się na wierzch poprzedniego"
+          fi
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build debug APK
+        run: ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: UAM_FAI-apk
+          path: app/build/outputs/apk/debug/*.apk
+
+      - name: Publish as "latest" release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk UAM_FAI.apk
+          NOTE="Automatyczny build z gałęzi main (${GITHUB_SHA::7})."
+          if [ "$HAS_KEY" != "true" ]; then NOTE="$NOTE Uwaga: bez stałego klucza podpisu — przed instalacją nowszej wersji trzeba odinstalować poprzednią."; fi
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest UAM_FAI.apk --title "UAM FAI — inwentaryzacja (najnowszy build)" --notes "$NOTE" --target "$GITHUB_SHA"
+
+      - name: Tests and screen previews (Robolectric)
+        continue-on-error: true
+        run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Publish previews to branch "previews"
+        if: always() && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        run: |
+          if ls app/build/previews/*.png >/dev/null 2>&1; then
+            rm -rf /tmp/pv && mkdir /tmp/pv && cp app/build/previews/*.png /tmp/pv/
+            cd /tmp/pv
+            git init -q -b previews
+            git config user.name "github-actions"
+            git config user.email "actions@users.noreply.github.com"
+            git add . && git commit -q -m "Podglądy ekranów dla ${GITHUB_SHA::7}"
+            git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" previews
+          fi

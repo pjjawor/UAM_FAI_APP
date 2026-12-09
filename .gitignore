@@ -1,0 +1,19 @@
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+/app/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+# klucz podpisu — tylko w sekrecie CI
+app/debug.keystore
+*.keystore
+*.jks
+# dane i skrypty NIE trafiają do tego (publicznego) repozytorium
+*.csv
+*.xlsx
+*.gs
+local-data/

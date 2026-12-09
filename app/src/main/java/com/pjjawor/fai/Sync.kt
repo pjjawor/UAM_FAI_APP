@@ -1,0 +1,163 @@
+package com.pjjawor.fai
+
+import android.content.Context
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.UUID
+import java.util.concurrent.Executors
+
+/** Ustawienia połączenia z arkuszem (tylko w telefonie — nigdy w repozytorium). */
+object Prefs {
+    private fun p(ctx: Context) = ctx.getSharedPreferences("fai", Context.MODE_PRIVATE)
+    fun url(ctx: Context) = p(ctx).getString("url", "").orEmpty()
+    fun key(ctx: Context) = p(ctx).getString("key", "").orEmpty()
+    fun device(ctx: Context) = p(ctx).getString("device", Build.MODEL ?: "telefon").orEmpty()
+    fun autoCheck(ctx: Context) = p(ctx).getBoolean("autoCheck", true)
+    fun scale(ctx: Context) = p(ctx).getInt("scale", 100)
+    fun mode(ctx: Context) = try { Mode.valueOf(p(ctx).getString("mode", Mode.CODE.name)!!) } catch (_: Throwable) { Mode.CODE }
+    fun recentPlaces(ctx: Context) = p(ctx).getString("recentPlaces", "").orEmpty().split('\n').filter { it.isNotBlank() }
+    fun set(ctx: Context, k: String, v: Any) {
+        val e = p(ctx).edit()
+        when (v) { is Boolean -> e.putBoolean(k, v); is Int -> e.putInt(k, v); else -> e.putString(k, v.toString()) }
+        e.apply()
+    }
+    fun rememberPlace(ctx: Context, place: String) {
+        if (place.isBlank()) return
+        val l = (listOf(place) + recentPlaces(ctx).filter { !it.equals(place, true) }).take(8)
+        set(ctx, "recentPlaces", l.joinToString("\n"))
+    }
+    fun configured(ctx: Context) = url(ctx).startsWith("https://") && key(ctx).isNotBlank()
+}
+
+/**
+ * Wymiana danych z arkuszem przez skrypt (Apps Script): pobranie bazy, gdy zmieniła się jej wersja,
+ * i wysyłka kolejki zmian. Wszystko w tle; wynik na wątku głównym.
+ */
+object Sync {
+    private val exec = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    @Volatile var busy = false
+        private set
+    @Volatile var lastError: String? = null
+        private set
+    /** Zmiany odrzucone przez arkusz (np. pozycji już nie ma) — pokazywane użytkownikowi. */
+    val rejected = ArrayList<String>()
+    private val listeners = java.util.concurrent.CopyOnWriteArraySet<() -> Unit>()
+    fun listen(l: () -> Unit) { listeners += l }
+    fun unlisten(l: () -> Unit) { listeners -= l }
+    private fun changed() = main.post { listeners.forEach { try { it() } catch (_: Throwable) {} } }
+
+    /** Do testów: zamiast sieci (url, ciało POST albo null dla GET) → odpowiedź. */
+    var transport: ((String, String?) -> String)? = null
+
+    /** Zmiana z aplikacji: od razu w bazie lokalnej, potem do arkusza. */
+    fun push(ctx: Context, numer: String, set: Map<String, String>, confirmFixed: Boolean = false) {
+        val op = Op(UUID.randomUUID().toString(), numer, set, confirmFixed)
+        Queue.add(op)
+        Db.applyLocal(op)
+        changed()
+        flushAsync(ctx)
+    }
+
+    fun add(ctx: Context, numer: String, fields: Map<String, String>) {
+        val op = Op(UUID.randomUUID().toString(), numer, emptyMap(), false, fields)
+        Queue.add(op)
+        Db.applyLocal(op)
+        changed()
+        flushAsync(ctx)
+    }
+
+    fun flushAsync(ctx: Context) {
+        if (!Prefs.configured(ctx)) return
+        val app = ctx.applicationContext
+        exec.execute { try { flush(app) } catch (_: Throwable) {}; changed() }
+    }
+
+    /** Pełna synchronizacja: najpierw wysyłka, potem pobranie bazy (gdy nowsza albo [force]). */
+    fun refresh(ctx: Context, force: Boolean = false, done: ((String?) -> Unit)? = null) {
+        val app = ctx.applicationContext
+        if (!Prefs.configured(app)) { done?.invoke("Brak połączenia z arkuszem — ustaw adres i klucz"); return }
+        busy = true; changed()
+        exec.execute {
+            var err: String? = null
+            try {
+                flush(app)
+                val ping = JSONObject(get(app, "ping"))
+                if (!ping.optBoolean("ok")) throw IllegalStateException(ping.optString("error", "błąd skryptu"))
+                if (force || ping.optLong("version") != Db.version || Db.items.isEmpty()) {
+                    val snap = JSONObject(get(app, "snapshot"))
+                    if (!snap.optBoolean("ok")) throw IllegalStateException(snap.optString("error", "błąd skryptu"))
+                    Db.applySnapshot(snap, app)
+                }
+            } catch (t: Throwable) {
+                err = friendly(t)
+            }
+            lastError = err
+            busy = false
+            main.post { done?.invoke(err) }
+            changed()
+        }
+    }
+
+    private fun friendly(t: Throwable): String = when (t) {
+        is java.net.UnknownHostException, is java.net.ConnectException, is java.net.SocketTimeoutException -> "Brak internetu — zmiany zapiszą się później"
+        else -> t.message ?: t.javaClass.simpleName
+    }
+
+    /** Wysyła kolejkę partiami. Odrzucone zmiany usuwa z kolejki i zgłasza (arkusz ma wtedy rację). */
+    @Synchronized fun flush(ctx: Context) {
+        while (true) {
+            val batch = Queue.all().take(40)
+            if (batch.isEmpty()) return
+            val body = JSONObject().put("key", Prefs.key(ctx)).put("ops", JSONArray().apply { batch.forEach { put(it.toJson(Prefs.device(ctx))) } })
+            val res = JSONObject(post(ctx, body.toString()))
+            if (!res.optBoolean("ok")) throw IllegalStateException(res.optString("error", "błąd skryptu"))
+            val done = HashSet<String>()
+            val results = res.optJSONArray("results") ?: JSONArray()
+            for (i in 0 until results.length()) {
+                val r = results.getJSONObject(i)
+                val id = r.optString("id")
+                done += id
+                if (r.optBoolean("ok")) r.optJSONArray("row")?.let { Db.applyServerRow(it) }
+                else synchronized(rejected) { rejected += (batch.firstOrNull { it.id == id }?.numer ?: "") + ": " + r.optString("error") }
+            }
+            if (done.isEmpty()) return
+            Queue.remove(done)
+            if (results.length() > 0 && (0 until results.length()).any { !results.getJSONObject(it).optBoolean("ok") }) {
+                // coś odrzucone → odśwież bazę z arkusza, żeby telefon nie pokazywał zmiany, której tam nie ma
+                try { Db.applySnapshot(JSONObject(get(ctx, "snapshot")), ctx) } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    fun test(ctx: Context, url: String, key: String): String? = try {
+        val o = JSONObject(http("$url?action=ping&key=" + URLEncoder.encode(key, "UTF-8"), null))
+        if (o.optBoolean("ok")) null else o.optString("error", "Skrypt odpowiedział błędem")
+    } catch (t: Throwable) { friendly(t) }
+
+    private fun get(ctx: Context, action: String) = http(Prefs.url(ctx) + "?action=$action&key=" + URLEncoder.encode(Prefs.key(ctx), "UTF-8"), null)
+    private fun post(ctx: Context, body: String) = http(Prefs.url(ctx), body)
+
+    private fun http(url: String, body: String?): String {
+        transport?.let { return it(url, body) }
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 15_000; c.readTimeout = 60_000
+        c.instanceFollowRedirects = true   // Apps Script odpowiada przekierowaniem 302 na googleusercontent
+        if (body != null) {
+            c.requestMethod = "POST"; c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            c.outputStream.use { it.write(body.toByteArray()) }
+        }
+        val code = c.responseCode
+        val txt = (if (code in 200..299) c.inputStream else (c.errorStream ?: c.inputStream)).bufferedReader().use { it.readText() }
+        if (code !in 200..299) throw IllegalStateException("Serwer odpowiedział: HTTP $code")
+        if (!txt.trimStart().startsWith("{")) throw IllegalStateException("Pod tym adresem nie ma skryptu FAI (wdrożenie musi mieć dostęp „Każdy”)")
+        return txt
+    }
+}
