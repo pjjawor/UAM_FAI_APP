@@ -406,8 +406,7 @@ class MainActivity : Activity() {
         val st = statusList
         titleView.text = when {
             st != null -> statusTitle(st)
-            q.isNotBlank() -> "${mode.label}: $q"
-            else -> "Wyniki"
+            else -> mode.label
         }
         backBtn.visibility = View.VISIBLE
         scroll.visibility = View.GONE
@@ -434,7 +433,7 @@ class MainActivity : Activity() {
                 Mode.PLACE -> "Miejsce to „realne miejsce” wpisane przy pozycji (np. sala 94, pokój 7.3)."
                 else -> "Spróbuj krótszego fragmentu albo innego trybu."
             }))
-        } else listHeader.addView(ui.hint(Db.summary(results) + if (mode == Mode.PERSON && st == null) "  (na stanie lub do przekazania)" else "").apply { setPadding(ui.dp(4), ui.dp(6), 0, ui.dp(2)) })
+        } else listHeader.addView(ui.hint((if (st == null && q.isNotBlank()) "„${q.trim()}” · " else "") + Db.summary(results) + if (mode == Mode.PERSON && st == null) "  (na stanie lub do przekazania)" else "").apply { setPadding(ui.dp(4), ui.dp(6), 0, ui.dp(2)) })
         adapter.notifyDataSetChanged()
         list.setSelection(0)
     }
@@ -485,17 +484,18 @@ class MainActivity : Activity() {
     private fun showItem(numer: String, keepScroll: Boolean) {
         val it = Db.byNumer(numer) ?: run { openNumer = null; showHome(); return }
         val y = scroll.scrollY
-        showPage("Karta przedmiotu", back = true)
+        showPage("Przedmiot", back = true)
         // nagłówek: nazwa, numer, status, ⋮
         val head = ui.card(16)
         val top = ui.hbox().apply { gravity = Gravity.TOP }
         val tl = ui.vbox()
         tl.addView(ui.text(it.nazwa, 20f, Ui.FG, true))
         tl.addView(TextView(this).apply {
-            text = it.numer + if (it.stary.isNotBlank()) "   ·   stary: ${it.stary}" else ""
-            textSize = 15f; setTextColor(Ui.ACCENT); typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD); setPadding(0, ui.dp(4), 0, 0)
+            text = it.numer
+            textSize = 16f; setTextColor(Ui.ACCENT); typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD); setPadding(0, ui.dp(4), 0, 0)
             setTextIsSelectable(true)
         })
+        if (it.stary.isNotBlank()) tl.addView(ui.text("Stary numer: ${it.stary}", 14f, Ui.DIM).apply { setTextIsSelectable(true) })
         top.addView(tl, ui.weight())
         top.addView(iconBtn(R.drawable.ic_more, "Więcej: edycja danych stałych") { itemMenu(it) })
         head.addView(top)
@@ -719,7 +719,7 @@ class MainActivity : Activity() {
         val n = Queue.size()
         syncView.text = when {
             Sync.busy -> "⟳"
-            !Prefs.configured(this) -> "offline"
+            !Prefs.configured(this) -> "⚠"
             n > 0 -> "⏳ $n"
             Sync.lastError != null -> "⚠"
             else -> "✓"
