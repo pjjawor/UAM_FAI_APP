@@ -54,7 +54,21 @@ class FaiTest {
             .put("fixed", JSONArray(listOf("stary", "nazwa", "osoba", "pole", "data", "wartosc", "ilosc")))
             .put("rows", rows).put("people", JSONArray(listOf("Kowalska Anna", "Nowak Jan", "Wiśniewska Łucja", "Żółkiewski Łukasz")))
             .put("places", JSONArray(listOf("pokój 7.3", "sala 94", "sala A")))
+            .put("script", 3).put("rewersMax", 6).put("ja", "Nowak Jan")
+            .put("pracCols", JSONArray(pracCols)).put("pracownicy", JSONArray().apply {
+                put(JSONArray(listOf("P-0001", "Kowalska Anna", "Anna", "Kowalska", "dr hab.", "profesor uczelni", "", "Zakład Psychologii", "84", "61 829 00 01", "", "anna.kowalska@example.org", "", "pon. 10–11", "", "aktywny", "Kowalska Anna", "")))
+                put(JSONArray(listOf("P-0002", "Nowak Jan", "Jan", "Nowak", "mgr", "specjalista", "", "Biuro", "7.3", "", "600 100 200", "jan.nowak@example.org", "", "", "", "aktywny", "Nowak Jan", "")))
+                put(JSONArray(listOf("P-0003", "Wiśniewska Łucja", "Łucja", "Wiśniewska", "", "adiunkt", "", "Zakład B", "12", "", "", "", "wt. 12–13", "śr. 9–10", "", "aktywny", "", "")))
+            })
+            .put("rewersyCols", JSONArray(loanCols)).put("rewersy", JSONArray().apply {
+                put(JSONArray(listOf("R/2026/001", "2026-06-01", "PN/0332077", "Notebook Alfa 14 i5/16GB/512GB", "", 4601.18, "Jan Nowak", "P-0002", "praca zdalna", "2026-12-01", "PO TERMINIE", false, "", "https://example.org/r1.pdf", "2026-06-01 10:00", "")))
+                put(JSONArray(listOf("R/2026/002", "2026-02-01", "PN/0201449", "Drukarka laserowa XL-100", "", 1583.01, "Anna Kowalska", "P-0001", "", "2026-08-01", "zwrócony", true, "2026-07-30", "", "2026-02-01 10:00", "")))
+            })
     }
+
+    private val pracCols = listOf("id", "nazwa", "imie", "nazwisko", "tytul", "stanowisko", "stanowiskoDok", "zaklad", "pokoj", "telefon", "komorka", "email",
+        "dyzurWydz", "dyzur1", "dyzur2", "status", "wykaz", "nrPrac")
+    private val loanCols = listOf("nr", "data", "numer", "nazwa", "serial", "wartosc", "osoba", "pid", "uzasad", "zwrotPlan", "stan", "zwrocono", "zwrotData", "pdf", "utworzono", "uwagi")
 
     @Before fun setUp() {
         Queue.clearForTest()
@@ -109,6 +123,73 @@ class FaiTest {
         assertEquals(true, j.getJSONObject("set").get("zrealizujZM"))
         val back = Op.fromJson(j)
         assertEquals("s. 1", back.set["miejsce"]); assertTrue(back.confirmFixed)
+    }
+
+    // ---------- osoby i rewersy: jedno nazwisko = jeden profil ----------
+
+    @Test fun oneProfileWhereverTheNameComesFrom() {
+        assertEquals(3, Db.persons.size); assertEquals(2, Db.loans.size)
+        // nazwisko z wykazu, „Imię Nazwisko” z rewersu, ID z rewersu — ten sam klucz profilu
+        val k = Db.personKey("Nowak Jan")
+        assertEquals("id:P-0002", k)
+        assertEquals(k, Db.personKey("Jan Nowak"))
+        assertEquals(k, Db.personKey("cokolwiek", "P-0002"))
+        assertEquals("id:P-0003", Db.personKey("Wiśniewska Łucja"))                       // bez nazwy w wykazie, ale ta sama osoba
+        assertEquals("Żółkiewski Łukasz", Db.personKey("Żółkiewski Łukasz"))             // brak w Pracownikach → samo nazwisko
+        val pr = Db.profile(k)
+        assertEquals("7.3", pr.person!!["pokoj"])
+        assertEquals(Db.items.count { it.osoba == "Nowak Jan" }, pr.own.size)
+        assertEquals(listOf("R/2026/001"), pr.loans.map { it.nr })
+        // przekazywane do osoby: zmiana miejsca z „do kogo”
+        Db.applyLocal(Op("m", "PN/0284516", mapOf("status" to Status.MOVE, "doKogo" to "Nowak Jan")))
+        assertEquals(listOf("PN/0284516"), Db.profile(k).incoming.map { it.numer })
+        val ghost = Db.profile("Żółkiewski Łukasz")
+        assertEquals(null, ghost.person); assertEquals(1, ghost.own.size)
+        // tryb Osoba: osoby pasujące do zapytania
+        assertEquals(listOf("id:P-0002"), Db.findPersons("nowak"))
+        assertEquals(listOf("Żółkiewski Łukasz"), Db.findPersons("zolk"))
+    }
+
+    @Test fun loanStatesAndReturnOp() {
+        val l1 = Db.loanByNr("R/2026/001")!!
+        assertEquals(Loan.State.OVERDUE, l1.state("2026-12-10"))
+        assertEquals(Loan.State.SOON, l1.state("2026-11-20"))
+        assertEquals(Loan.State.ACTIVE, l1.state("2026-09-01"))
+        assertEquals(Loan.State.RETURNED, Db.loanByNr("R/2026/002")!!.state("2026-12-10"))
+        assertEquals("R/2026/001", Db.loansOf("pn 0332077").single().nr)
+        val op = Op("z", l1.numer, emptyMap(), zwrot = l1.nr)
+        val back = Op.fromJson(op.toJson("tel"))
+        assertEquals("R/2026/001", back.zwrot); assertFalse(back.cofnij)
+        assertFalse(op.toJson("").has("set"))
+        Db.applyLocal(back)
+        assertTrue(l1.returned)
+        assertEquals("01.12.2026", Text.date("2026-12-01"))
+        assertTrue(Text.samePerson("Kowalska Anna", "Anna Kowalska")); assertFalse(Text.samePerson("Kowalska Anna", "Kowalska Ewa"))
+    }
+
+    @Test fun createLoanSendsOnceWithPersonId() {
+        val app = RuntimeEnvironment.getApplication()
+        Prefs.set(app, "url", "https://script.google.com/macros/s/TEST/exec"); Prefs.set(app, "key", "K")
+        val sent = ArrayList<JSONObject>()
+        Sync.transport = { url, body ->
+            if (body != null) {
+                val o = JSONObject(body); sent += o
+                val op = o.getJSONArray("ops").getJSONObject(0)
+                val r = op.getJSONObject("rewers")
+                JSONObject().put("ok", true).put("version", 9).put("results", JSONArray().put(JSONObject().put("id", op.getString("id")).put("ok", true)
+                    .put("loan", JSONObject().put("nr", "R/2026/003").put("numer", r.getString("numer")).put("osoba", "Łucja Wiśniewska").put("pid", r.getString("pid"))
+                        .put("data", "2026-12-10").put("zwrotPlan", "2027-03-10").put("zwrocono", false)))).toString()
+            } else if (url.contains("action=ping")) JSONObject().put("ok", true).put("version", 9).toString()
+            else JSONObject(snapshot().toString()).put("version", 9).toString()
+        }
+        var got: Loan? = null; var err: String? = "?"
+        Sync.createLoan(app, "op-1", JSONObject().put("numer", "PN/0332076").put("pid", "P-0003").put("miesiace", 3)) { l, e -> got = l; err = e }
+        val t0 = System.currentTimeMillis()
+        while (got == null && err == "?" && System.currentTimeMillis() - t0 < 5000) { Shadows.shadowOf(android.os.Looper.getMainLooper()).idle(); Thread.sleep(20) }
+        assertEquals(null, err)
+        assertEquals(1, sent.size)
+        assertEquals("op-1", sent[0].getJSONArray("ops").getJSONObject(0).getString("id"))
+        assertEquals("R/2026/003", got!!.nr)
     }
 
     // ---------- wymiana z arkuszem (atrapa serwera) ----------
@@ -226,6 +307,32 @@ class FaiTest {
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         assertTrue(texts(root).any { it.contains("numer grupy") })
         save(root, "fai_group_warning.png")
+
+        // profil osoby z wyszukiwania „Osoba”: karta osoby nad wynikami → profil (pokój, dyżur, sprzęt, rewersy)
+        modeTabs[2].performClick()
+        search.setText("nowak")
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(400))
+        assertTrue(texts(root).contains("Profil ›"))
+        save(root, "fai_person_search.png")
+        val m = MainActivity::class.java.getDeclaredMethod("openPerson", String::class.java, String::class.java); m.isAccessible = true
+        m.invoke(act, "Kowalska Anna", "")
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        val prof = texts(root)
+        assertTrue("profil: $prof", prof.contains("84") && prof.contains("pon. 10–11") && prof.any { it.startsWith("Sprzęt na stanie") } && prof.any { it.startsWith("Do likwidacji") })
+        save(root, "fai_profile.png", 4200)
+        // rewersy: lista i karta
+        val os = MainActivity::class.java.getDeclaredMethod("openStatus", String::class.java); os.isAccessible = true
+        os.invoke(act, "@loans")
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertTrue(texts(root).contains("+ Nowy rewers"))
+        save(root, "fai_loans.png")
+        val ol = MainActivity::class.java.getDeclaredMethod("openLoan", String::class.java); ol.isAccessible = true
+        ol.invoke(act, "R/2026/001")
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        val ln = texts(root)
+        assertTrue("rewers: $ln", ln.contains("Rewers R/2026/001") && ln.contains("Oznacz jako zwrócony"))
+        save(root, "fai_loan.png")
+        act.onBackPressed(); act.onBackPressed()
 
         val set = Robolectric.buildActivity(SettingsActivity::class.java, Intent(app, SettingsActivity::class.java)).setup().get()
         val sroot = set.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)

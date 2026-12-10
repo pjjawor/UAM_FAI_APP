@@ -62,6 +62,18 @@ object Text {
     /** Kod do porównań: bez spacji, myślników, ukośników (PN/0201449 = pn 0201449 = PN0201449). */
     fun code(s: String) = s.uppercase(Locale.ROOT).replace(Regex("[\\s\\-/._]"), "")
 
+    /** „2026-12-10” → „10.12.2026” (inne zapisy bez zmian). */
+    fun date(s: String): String = Regex("^(\\d{4})-(\\d\\d)-(\\d\\d)").find(s)?.groupValues?.let { "${it[3]}.${it[2]}.${it[1]}" } ?: s
+
+    /** Ta sama osoba? Kolejność (Nazwisko Imię / Imię Nazwisko), drugie imiona i myślniki bez znaczenia — jak w skrypcie arkusza. */
+    fun samePerson(a: String, b: String): Boolean {
+        fun toks(s: String) = norm(s).replace(Regex("\\s*-\\s*"), "-").split(' ').filter { it.isNotEmpty() }
+        val x = toks(a); val y = toks(b)
+        if (x.size < 2 || y.size < 2) return false
+        fun pairs(t: List<String>) = listOf(t[0] + "|" + t[1], t[t.size - 1] + "|" + t[0])
+        return pairs(x).any { it in pairs(y) }
+    }
+
     fun money(v: Double?): String {
         if (v == null) return ""
         val s = String.format(Locale("pl", "PL"), "%,.2f", v)
@@ -87,6 +99,21 @@ object Db {
         private set
     var version: Long = 0
         private set
+    /** Pracownicy (zakładka „Pracownicy”; od wersji 3 skryptu). */
+    var persons: List<Person> = emptyList()
+        private set
+    /** Rejestr rewersów (zakładka „Rewersy”; od wersji 3 skryptu). */
+    var loans: List<Loan> = emptyList()
+        private set
+    var rewersMax = 6
+        private set
+    /** „Ja” z Ustawień arkusza (do podpowiedzi przy własnym podpisie). */
+    var ja = ""
+        private set
+    /** Wersja skryptu arkusza (3+ = pracownicy, rewersy). */
+    var script = 0
+        private set
+    private var personIndex: Map<String, Person> = emptyMap()
     var syncedAt: Long = 0
         private set
     private var byCode: Map<String, List<Item>> = emptyMap()
@@ -125,6 +152,11 @@ object Db {
         syncedAt = o.optLong("syncedAt", System.currentTimeMillis())
         setItems(list)
         people = (o.optJSONArray("people")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList()).let { (it + list.map { x -> x.osoba }).filter { s -> s.isNotBlank() }.distinct().sortedBy { s -> Text.norm(s) } }
+        script = o.optInt("script", 0)
+        rewersMax = o.optInt("rewersMax", 6)
+        ja = o.optString("ja", "")
+        setPersons(table(o, "pracCols", "pracownicy").map { Person(it) })
+        loans = table(o, "rewersyCols", "rewersy").filter { it["nr"].orEmpty().isNotBlank() }.map { Loan(HashMap(it)) }
         places = (o.optJSONArray("places")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList()).let { (it + list.map { x -> x.miejsce }).filter { s -> s.isNotBlank() }.distinct().sortedBy { s -> Text.norm(s) } }
         if (save != null) {
             o.put("syncedAt", System.currentTimeMillis())
@@ -134,6 +166,24 @@ object Db {
             Queue.all().forEach { applyLocal(it) }
         }
     }
+
+    /** Tabela {kolumny, wiersze} z odpowiedzi „snapshot” jako lista map. */
+    private fun table(o: JSONObject, colsKey: String, rowsKey: String): List<Map<String, String>> {
+        val c = o.optJSONArray(colsKey) ?: return emptyList()
+        val r = o.optJSONArray(rowsKey) ?: return emptyList()
+        val names = List(c.length()) { c.getString(it) }
+        return List(r.length()) { i -> val a = r.getJSONArray(i); names.indices.associate { names[it] to cellText(a.opt(it)) } }
+    }
+
+    fun setPersons(list: List<Person>) {
+        persons = list
+        val m = HashMap<String, Person>()
+        // pierwszeństwo: nazwa z wykazu (łączy osobę ze sprzętem), potem nazwa z listy, potem „Imię Nazwisko”
+        for (p in list) for (n in listOf(p.imieNazwisko, p.nazwa, p.wykaz)) if (n.isNotBlank()) m[Text.norm(n)] = p
+        personIndex = m
+    }
+
+    fun setLoans(list: List<Loan>) { loans = list }
 
     private fun cellText(v: Any?): String = when (v) {
         null, JSONObject.NULL -> ""
@@ -163,8 +213,70 @@ object Db {
 
     fun byNumer(n: String) = byCode[Text.code(n)]?.firstOrNull()
 
+    // ---------- osoby: jedna osoba = jeden profil, skądkolwiek przyjdzie nazwisko ----------
+
+    fun personById(id: String) = if (id.isBlank()) null else persons.firstOrNull { it.id == id }
+
+    /** Osoba z bazy Pracownicy dla nazwiska z wykazu, „do kogo”, rewersu… albo null. */
+    fun personFor(name: String): Person? {
+        if (name.isBlank()) return null
+        personIndex[Text.norm(name)]?.let { return it }
+        // „Appelt Karolina Magdalena” (wykaz) ↔ „Appelt Karolina” (lista): jednoznaczne dopasowanie
+        val m = persons.filter { Text.samePerson(it.nazwa, name) || (it.wykaz.isNotBlank() && Text.samePerson(it.wykaz, name)) }
+        return m.singleOrNull()
+    }
+
+    /** Klucz profilu: „id:P-0001” dla osoby z bazy Pracownicy, inaczej samo nazwisko z wykazu. */
+    fun personKey(name: String, pid: String = ""): String {
+        val p = personById(pid) ?: personFor(name)
+        return if (p != null) "id:" + p.id else name.trim()
+    }
+
+    fun profile(key: String): Profile {
+        val p = if (key.startsWith("id:")) personById(key.removePrefix("id:")) else personFor(key)
+        val name = p?.nazwa ?: key.removePrefix("id:")
+        val names = (listOfNotNull(p?.nazwa, p?.wykaz, p?.imieNazwisko) + (if (p == null) listOf(name) else emptyList()))
+            .filter { it.isNotBlank() }.map { Text.norm(it) }.toSet()
+        fun mine(s: String) = s.isNotBlank() && Text.norm(s) in names
+        val own = items.filter { mine(it.osoba) }.sortedWith(compareBy({ Text.norm(it.nazwa) }, { it.numer }))
+        val incoming = items.filter { it.status == Status.MOVE && mine(it["doKogo"]) }.sortedBy { Text.norm(it.nazwa) }
+        val pl = loans.filter { (p != null && it.pid == p.id) || mine(it.osoba) }
+        val loansSorted = pl.filter { !it.returned }.sortedBy { it.zwrotPlan } + pl.filter { it.returned }.sortedByDescending { it.data }
+        return Profile(p, name, own, incoming, loansSorted)
+    }
+
+    /** Tryb „Osoba”: osoby pasujące do zapytania (z bazy Pracownicy i nazwiska z wykazu bez pary). */
+    fun findPersons(q: String): List<String> {
+        val words = Text.norm(q).split(' ').filter { it.isNotEmpty() }
+        if (words.isEmpty()) return emptyList()
+        fun has(s: String): Boolean { val n = Text.norm(s); return words.all { n.contains(it) } }
+        val keys = LinkedHashSet<String>()
+        for (p in persons) if (has(p.nazwa + " " + p.wykaz)) keys += "id:" + p.id
+        for (n in people) if (has(n)) keys += personKey(n)
+        return keys.toList()
+    }
+
+    fun loansOf(numer: String) = loans.filter { Text.code(it.numer) == Text.code(numer) }.sortedByDescending { it.data }
+    fun loanByNr(nr: String) = loans.firstOrNull { it.nr == nr }
+
+    fun applyServerLoan(o: JSONObject) {
+        val m = HashMap<String, String>()
+        o.keys().forEach { k -> m[k] = cellText(o.opt(k)) }
+        val nr = m["nr"].orEmpty()
+        if (nr.isBlank()) return
+        val ex = loanByNr(nr)
+        if (ex != null) { ex.f.clear(); ex.f.putAll(m) } else loans = loans + Loan(m)
+    }
+
     /** Zmiana lokalna (od razu widoczna), zanim serwer ją potwierdzi. */
     fun applyLocal(op: Op) {
+        if (op.zwrot != null) {
+            loanByNr(op.zwrot)?.f?.let { f ->
+                f["zwrocono"] = (!op.cofnij).toString()
+                f["zwrotData"] = if (op.cofnij) "" else java.text.SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(java.util.Date())
+            }
+            return
+        }
         if (op.add != null) {
             if (byNumer(op.numer) == null) {
                 val m = HashMap<String, String>()
@@ -250,10 +362,13 @@ object Db {
 }
 
 /** Zmiana do wysłania do arkusza. [add] = nowa pozycja. Każda ma unikalne id (serwer stosuje ją dokładnie raz). */
-class Op(val id: String, val numer: String, val set: Map<String, String>, val confirmFixed: Boolean = false, val add: Map<String, String>? = null, val at: Long = System.currentTimeMillis()) {
+class Op(val id: String, val numer: String, val set: Map<String, String>, val confirmFixed: Boolean = false, val add: Map<String, String>? = null, val at: Long = System.currentTimeMillis(),
+         /** Zwrot rewersu o tym numerze (albo cofnięcie zwrotu). */
+         val zwrot: String? = null, val cofnij: Boolean = false) {
     fun toJson(dev: String): JSONObject = JSONObject().apply {
         put("id", id); put("numer", numer); put("dev", dev); put("at", at)
-        if (add != null) put("add", JSONObject(add as Map<*, *>).put("numer", numer))
+        if (zwrot != null) put("zwrot", JSONObject().put("nr", zwrot).put("cofnij", cofnij))
+        else if (add != null) put("add", JSONObject(add as Map<*, *>).put("numer", numer))
         else put("set", JSONObject().apply { set.forEach { (k, v) -> if (k == "zrealizujZM") put(k, v == "true") else put(k, v) } })
         if (confirmFixed) put("confirmFixed", true)
     }
@@ -263,7 +378,8 @@ class Op(val id: String, val numer: String, val set: Map<String, String>, val co
             val set = HashMap<String, String>()
             o.optJSONObject("set")?.let { s -> s.keys().forEach { k -> set[k] = s.opt(k).toString() } }
             val add = o.optJSONObject("add")?.let { a -> HashMap<String, String>().also { m -> a.keys().forEach { k -> m[k] = a.opt(k).toString() } } }
-            return Op(o.getString("id"), o.getString("numer"), set, o.optBoolean("confirmFixed"), add, o.optLong("at"))
+            val z = o.optJSONObject("zwrot")
+            return Op(o.getString("id"), o.getString("numer"), set, o.optBoolean("confirmFixed"), add, o.optLong("at"), z?.optString("nr"), z?.optBoolean("cofnij") ?: false)
         }
     }
 }
@@ -295,4 +411,43 @@ object Queue {
     }
 
     fun clearForTest() { ops.clear() }
+}
+
+/** Osoba z zakładki „Pracownicy”. */
+class Person(val f: Map<String, String>) {
+    operator fun get(k: String) = f[k].orEmpty()
+    val id get() = this["id"]
+    val nazwa get() = this["nazwa"]
+    val wykaz get() = this["wykaz"]
+    val imieNazwisko get() = (this["imie"] + " " + this["nazwisko"]).trim()
+    /** Stanowisko do pokazania: ręczne (do dokumentów) ma pierwszeństwo. */
+    val stanowisko get() = this["stanowiskoDok"].ifBlank { this["stanowisko"] }
+    val active get() = this["status"].let { it.isBlank() || it == "aktywny" }
+}
+
+/** Profil osoby: dane (jeśli jest w bazie Pracownicy), sprzęt na stanie, sprzęt przekazywany do niej, rewersy. */
+class Profile(val person: Person?, val name: String, val own: List<Item>, val incoming: List<Item>, val loans: List<Loan>)
+
+/** Rewers (wiersz zakładki „Rewersy”). */
+class Loan(val f: MutableMap<String, String>) {
+    operator fun get(k: String) = f[k].orEmpty()
+    val nr get() = this["nr"]
+    val numer get() = this["numer"]
+    val osoba get() = this["osoba"]
+    val pid get() = this["pid"]
+    val data get() = this["data"]
+    val zwrotPlan get() = this["zwrotPlan"]
+    val returned get() = this["zwrocono"] == "true"
+
+    enum class State(val label: String) { ACTIVE("wypożyczony"), SOON("zwrot ≤ 14 dni"), OVERDUE("po terminie"), RETURNED("zwrócony") }
+
+    fun state(today: String): State {
+        if (returned) return State.RETURNED
+        val due = zwrotPlan
+        if (due.isBlank()) return State.ACTIVE
+        if (due < today) return State.OVERDUE
+        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.ROOT)
+        val days = try { (fmt.parse(due)!!.time - fmt.parse(today)!!.time) / 86_400_000L } catch (_: Throwable) { 99L }
+        return if (days <= 14) State.SOON else State.ACTIVE
+    }
 }

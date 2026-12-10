@@ -14,6 +14,10 @@ Dane są w prywatnym arkuszu Google właściciela; aplikacja łączy się z nim 
 - Karta: dane z wykazu (szare, edycja tylko z potwierdzeniem), realne miejsce, „sprawdzono” (inwentaryzacja),
   status: w użyciu / do zmiany miejsca (do kogo → przekazano) / do likwidacji → nr wniosku → zlikwidowano, notatki.
 - Listy: do likwidacji, w likwidacji, do zmiany miejsca, zlikwidowane, sprawdzone dziś; skala listy 25–150 %.
+- **Profil osoby** (pokój, dyżury, telefon, e-mail, sprzęt na stanie według statusu, sprzęt przekazywany do niej, rewersy).
+  Każde nazwisko w aplikacji prowadzi do tego samego profilu, każdy numer do tej samej karty przedmiotu.
+- **Rewersy**: lista (aktywne / po terminie / zwrócone), karta rewersu z PDF, oznaczanie zwrotu,
+  wystawianie nowego rewersu z karty przedmiotu, profilu osoby albo listy (numer i PDF nadaje arkusz).
 - Działa bez sieci: baza w pamięci telefonu, zmiany w kolejce wysyłane, gdy jest internet (każda dokładnie raz).
 
 ## Budowanie

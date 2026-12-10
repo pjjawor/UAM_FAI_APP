@@ -61,8 +61,20 @@ class MainActivity : Activity() {
     private lateinit var suggestScroll: HorizontalScrollView
 
     private var mode = Mode.CODE
-    /** Otwarta karta przedmiotu (numer) albo null. */
-    private var openNumer: String? = null
+    /**
+     * Otwarte karty nad listą/ekranem głównym: przedmiot, profil osoby, lista rewersów, rewers. „Wstecz” wraca o jedną.
+     * Każde nazwisko prowadzi do tego samego profilu, każdy numer do tej samej karty przedmiotu, każdy nr rewersu do tej samej karty rewersu.
+     */
+    private sealed class Scr {
+        data class It(val numer: String) : Scr()
+        data class Pe(val key: String) : Scr()
+        data class Lo(val tab: Int) : Scr()
+        data class Ln(val nr: String) : Scr()
+    }
+    private val stack = ArrayList<Scr>()
+    private val ys = ArrayList<Int>()
+    private var showReturned = false
+    private var showDisposed = false
     /** Lista według statusu (z menu list) albo null. */
     private var statusList: String? = null
     private var results: List<Item> = emptyList()
@@ -70,7 +82,7 @@ class MainActivity : Activity() {
     private var suppressWatcher = false
 
     private val adapter = ResultAdapter()
-    private val syncListener: () -> Unit = { updateSync(); if (openNumer != null) showItem(openNumer!!, keepScroll = true) else if (results.isNotEmpty() || statusList != null) rerun() else if (search.text.isEmpty()) showHome() }
+    private val syncListener: () -> Unit = { updateSync(); if (stack.isNotEmpty()) render(keepScroll = true) else if (results.isNotEmpty() || statusList != null) rerun() else if (search.text.isEmpty()) showHome() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -90,7 +102,7 @@ class MainActivity : Activity() {
         Sync.listen(syncListener)
         updateSync()
         if (Prefs.configured(this) && !Sync.busy && System.currentTimeMillis() - lastRefresh > 60_000) { lastRefresh = System.currentTimeMillis(); Sync.refresh(this) }
-        if (openNumer == null && results.isEmpty() && statusList == null && search.text.isEmpty()) showHome()
+        if (stack.isEmpty() && results.isEmpty() && statusList == null && search.text.isEmpty()) showHome()
     }
     private var lastRefresh = System.currentTimeMillis()
 
@@ -99,8 +111,12 @@ class MainActivity : Activity() {
     @Deprecated("Android 13+ też wywołuje")
     override fun onBackPressed() {
         when {
-            openNumer != null && (results.isNotEmpty() || statusList != null) -> { openNumer = null; showList() }
-            openNumer != null -> { openNumer = null; showHome() }
+            stack.isNotEmpty() -> {
+                stack.removeAt(stack.size - 1)
+                val y = if (ys.isEmpty()) 0 else ys.removeAt(ys.size - 1)
+                render()
+                if (stack.isNotEmpty() || (results.isEmpty() && statusList == null)) scroll.post { scroll.scrollTo(0, y) }
+            }
             statusList != null -> { statusList = null; showHome() }
             search.text.isNotEmpty() -> { setQuery(""); showHome() }
             else -> @Suppress("DEPRECATION") super.onBackPressed()
@@ -224,7 +240,7 @@ class MainActivity : Activity() {
             })
         }
         pill.addView(search, ui.weight())
-        clearBtn = iconBtn(R.drawable.ic_close, "Wyczyść") { setQuery(""); openNumer = null; statusList = null; showHome() }.apply { visibility = View.GONE }
+        clearBtn = iconBtn(R.drawable.ic_close, "Wyczyść") { setQuery(""); closeAll(); statusList = null; showHome() }.apply { visibility = View.GONE }
         pill.addView(clearBtn)
         // skaner: duży, okrągły, w zasięgu prawego kciuka
         val scan = FrameLayout(this).apply {
@@ -249,7 +265,7 @@ class MainActivity : Activity() {
         }
         search.hint = m.hint
         updateSuggestions()
-        if (search.text.isNotBlank()) { openNumer = null; statusList = null; runLive() }
+        if (search.text.isNotBlank()) { closeAll(); statusList = null; runLive() }
         if (focus) { search.requestFocus(); showKeyboard() }
     }
 
@@ -260,8 +276,8 @@ class MainActivity : Activity() {
     private fun runLive() {
         updateSuggestions()
         val q = search.text.toString()
-        if (q.isBlank()) { if (openNumer == null && statusList == null) showHome(); return }
-        openNumer = null; statusList = null
+        if (q.isBlank()) { if (stack.isEmpty() && statusList == null) showHome(); return }
+        closeAll(); statusList = null
         if (mode == Mode.CODE) {
             val r = Db.findCode(q)
             results = r.exact.ifEmpty { r.partial }
@@ -377,6 +393,18 @@ class MainActivity : Activity() {
             if (i > 0) grid.addView(ui.divider())
             grid.addView(ui.row("", t.second, null, t.third.toString(), { openStatus(t.first) }))
         }
+        // rewersy: na wierzchu, ale poza trybami wyszukiwania
+        grid.addView(ui.divider())
+        val st = Db.loans.groupingBy { it.state(today) }.eachCount()
+        val active = Db.loans.count { !it.returned }
+        val overdue = st[Loan.State.OVERDUE] ?: 0
+        val loanRow = ui.row("", "Rewersy", when {
+            Db.script in 1..2 && Db.loans.isEmpty() -> "wymaga nowej wersji skryptu arkusza"
+            active == 0 -> "brak wypożyczonego sprzętu"
+            else -> "aktywne: $active" + (if (overdue > 0) " · po terminie: $overdue" else "") + ((st[Loan.State.SOON] ?: 0).let { if (it > 0) " · zwrot wkrótce: $it" else "" })
+        }, active.toString(), { openStatus("@loans") })
+        if (overdue > 0) ((loanRow.getChildAt(0) as LinearLayout).getChildAt(1) as TextView).setTextColor(Ui.RED)
+        grid.addView(loanRow)
         page.addView(grid)
 
         val hist = Prefs.history(this).mapNotNull { Db.byNumer(it) }
@@ -393,13 +421,14 @@ class MainActivity : Activity() {
     }
 
     private fun openStatus(st: String) {
-        openNumer = null
+        if (st == "@loans") { closeAll(); results = emptyList(); statusList = null; push(Scr.Lo(0)); return }
+        closeAll()
         statusList = st
         results = if (st == "@checked") Db.items.filter { it["sprawdzono"] == today() } else Db.byStatus(st)
         showList()
     }
 
-    private fun statusTitle(st: String) = if (st == "@checked") "Sprawdzone dziś" else Status.label(st)
+    private fun statusTitle(st: String) = when (st) { "@checked" -> "Sprawdzone dziś"; "@loans" -> "Rewersy"; else -> Status.label(st) }
 
     /** Lista wyników (albo lista statusu) — przewijana, ze skalą. */
     private fun showList(codeInfo: CodeResult? = null, q: String = "") {
@@ -422,6 +451,12 @@ class MainActivity : Activity() {
                 text = warn; textSize = 14f; setTextColor(if (codeInfo.viaOld) Ui.FG else Ui.RED)
                 setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10)); background = ui.rounded(if (codeInfo.viaOld) Ui.CARD2 else Color.parseColor("#FDECEA"), 12)
             }, ui.lp(4))
+        }
+        // tryb Osoba: karta osoby (pokój, dyżur) z wejściem do profilu, nad jej sprzętem
+        if (st == null && mode == Mode.PERSON && q.isNotBlank()) {
+            val keys = Db.findPersons(q)
+            for (k in keys.take(3)) listHeader.addView(personCard(k), ui.lp(4))
+            if (keys.size > 3) listHeader.addView(ui.hint("…i ${keys.size - 3} innych osób — wpisz więcej liter."))
         }
         if (results.isEmpty()) {
             listHeader.addView(ui.text(if (st != null) "Pusto" else "Nic nie znaleziono", 16f, Ui.FG, true).apply { setPadding(ui.dp(4), ui.dp(12), 0, 0) })
@@ -459,19 +494,50 @@ class MainActivity : Activity() {
     }
 
     private fun pickList() {
-        val opts = listOf(Status.DISPOSE, Status.DISPOSING, Status.MOVE, Status.DISPOSED, "@checked")
-        val labels = opts.map { st -> statusTitle(st) + "  (" + (if (st == "@checked") Db.items.count { it["sprawdzono"] == today() } else Db.items.count { it.status == st }) + ")" }
+        val opts = listOf(Status.DISPOSE, Status.DISPOSING, Status.MOVE, Status.DISPOSED, "@checked", "@loans")
+        val labels = opts.map { st -> statusTitle(st) + "  (" + (when (st) { "@checked" -> Db.items.count { it["sprawdzono"] == today() }; "@loans" -> Db.loans.count { !it.returned }; else -> Db.items.count { it.status == st } }) + ")" }
         AlertDialog.Builder(this).setTitle("Listy").setItems(labels.toTypedArray()) { _, i -> setQuery(""); openStatus(opts[i]) }.show()
     }
 
     // ---------- karta przedmiotu ----------
 
     private fun openItem(numer: String) {
-        openNumer = numer
         Prefs.pushHistory(this, numer)
         hideKeyboard()
-        showItem(numer, keepScroll = false)
+        push(Scr.It(numer))
     }
+
+    private fun openPerson(name: String, pid: String = "") {
+        if (name.isBlank() && pid.isBlank()) return
+        hideKeyboard()
+        push(Scr.Pe(Db.personKey(name, pid)))
+    }
+
+    private fun openLoan(nr: String) { hideKeyboard(); push(Scr.Ln(nr)) }
+
+    private fun push(s: Scr) {
+        if (stack.lastOrNull() == s) { render(); return }
+        ys += if (stack.isEmpty()) 0 else scroll.scrollY
+        stack += s
+        if (stack.size > 40) { stack.removeAt(0); ys.removeAt(0) }
+        render()
+    }
+
+    private fun closeAll() { stack.clear(); ys.clear() }
+
+    /** Pokazuje to, co jest na wierzchu (karta albo lista/ekran główny pod spodem). */
+    private fun render(keepScroll: Boolean = false) {
+        when (val s = stack.lastOrNull()) {
+            is Scr.It -> showItem(s.numer, keepScroll)
+            is Scr.Pe -> showPerson(s.key, keepScroll)
+            is Scr.Lo -> showLoans(s.tab, keepScroll)
+            is Scr.Ln -> showLoan(s.nr, keepScroll)
+            null -> if (results.isNotEmpty() || statusList != null) showList() else showHome()
+        }
+    }
+
+    /** Karta, której już nie ma (np. po odświeżeniu bazy) — zamknij ją. */
+    private fun gone() { if (stack.isNotEmpty()) { stack.removeAt(stack.size - 1); if (ys.isNotEmpty()) ys.removeAt(ys.size - 1) }; render() }
 
     private fun statusColors(st: String): Pair<Int, Int> = when (st) {
         Status.DISPOSE -> Color.parseColor("#FDECEA") to Ui.RED
@@ -482,7 +548,7 @@ class MainActivity : Activity() {
     }
 
     private fun showItem(numer: String, keepScroll: Boolean) {
-        val it = Db.byNumer(numer) ?: run { openNumer = null; showHome(); return }
+        val it = Db.byNumer(numer) ?: run { gone(); return }
         val y = scroll.scrollY
         showPage("Przedmiot", back = true)
         // nagłówek: nazwa, numer, status, ⋮
@@ -510,17 +576,21 @@ class MainActivity : Activity() {
         // dane stałe — szare, tylko do odczytu (edycja: ⋮)
         page.addView(ui.header("Dane z wykazu"))
         val fx = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = ui.rounded(Ui.FIXED_BG, 16); setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(8)) }
-        fun fixedRow(label: String, value: String) {
-            val r = ui.hbox().apply { minimumHeight = ui.dp(36) }
+        fun fixedRow(label: String, value: String, onClick: (() -> Unit)? = null) {
+            val r = ui.hbox().apply { minimumHeight = ui.dp(if (onClick != null) 44 else 36) }
             r.addView(ui.text(label, 14f, Ui.DIM), LinearLayout.LayoutParams(ui.dp(118), -2))
-            r.addView(ui.text(value.ifBlank { "—" }, 15f, Color.parseColor("#3A4453")).apply { setTextIsSelectable(true) }, ui.weight())
+            if (onClick != null && value.isNotBlank()) {
+                r.addView(personLinkText(value), ui.weight())
+                r.background = ui.touchBg(Color.TRANSPARENT, 10); r.setOnClickListener { v -> ui.tick(v); onClick() }
+            } else r.addView(ui.text(value.ifBlank { "—" }, 15f, Color.parseColor("#3A4453")).apply { setTextIsSelectable(true) }, ui.weight())
             fx.addView(r)
         }
-        fixedRow("Na stanie", it.osoba)
+        fixedRow("Na stanie", it.osoba) { openPerson(it.osoba) }
         fixedRow("Wartość", Text.money(it.wartosc).ifBlank { it["wartosc"] })
         fixedRow("Ilość", it["ilosc"])
         fixedRow("Data zakupu", it["data"] + age(it["data"]))
         fixedRow("Pole spisowe", it["pole"])
+        if (it["serial"].isNotBlank()) fixedRow("Nr seryjny", it["serial"])
         page.addView(fx)
 
         // realne miejsce
@@ -566,6 +636,8 @@ class MainActivity : Activity() {
         }
         page.addView(sc)
 
+        loansSection(it)
+
         // notatki
         page.addView(ui.header("Notatki"))
         val nc = ui.card()
@@ -591,6 +663,10 @@ class MainActivity : Activity() {
             setAdapter(ArrayAdapter(this@MainActivity, android.R.layout.simple_dropdown_item_1line, Db.people))
         }
         c.addView(who, ui.lp(4))
+        if (it["doKogo"].isNotBlank()) c.addView(ui.row("", "", null, null, { openPerson(it["doKogo"]) }).apply {
+            removeAllViews(); addView(ui.text("Przekazywane do: ", 14f, Ui.DIM)); addView(personLinkText(it["doKogo"]), ui.weight())
+            minimumHeight = ui.dp(44)
+        }, ui.lp(2))
         val row = ui.hbox()
         row.addView(ui.link("Zapisz osobę") {
             val v = who.text.toString().trim()
@@ -643,12 +719,13 @@ class MainActivity : Activity() {
     }
 
     private fun itemMenu(it: Item) {
-        val labels = arrayOf("Edytuj dane stałe…", "Kopiuj numer", "Szukaj innych pozycji tej osoby")
+        val labels = arrayOf("Edytuj dane stałe…", "Kopiuj numer", "Profil osoby na stanie", "Wystaw rewers")
         AlertDialog.Builder(this).setItems(labels) { _, i ->
             when (i) {
                 0 -> editFixed(it)
                 1 -> { (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("numer", it.numer)); Toaster.show(this, "Skopiowano ${it.numer}") }
-                2 -> { selectMode(Mode.PERSON, focus = false); setQuery(it.osoba); runLive() }
+                2 -> openPerson(it.osoba)
+                3 -> newLoan(it.numer, null)
             }
         }.show()
     }
@@ -697,6 +774,358 @@ class MainActivity : Activity() {
                 Sync.add(this, n, mapOf("nazwa" to nazwa.text.toString().trim(), "osoba" to osoba.text.toString().trim(), "miejsce" to miejsce.text.toString().trim()))
                 openItem(n)
             }.setNegativeButton("Anuluj", null).show()
+    }
+
+    // ---------- osoby ----------
+
+    /** Nazwisko jako link (ten sam wygląd wszędzie): kolor akcentu i „›”. */
+    private fun personLinkText(name: String) = ui.text("$name  ›", 15f, Ui.ACCENT, true, lines = 2)
+
+    /** Kompaktowa karta osoby (nad wynikami trybu „Osoba”): nazwisko, pokój, dyżur → profil. */
+    private fun personCard(key: String): View {
+        val pr = Db.profile(key)
+        val p = pr.person
+        val c = ui.card(12).apply { background = ui.touchBg(Ui.CARD, 16, Ui.LINE); setOnClickListener { v -> ui.tick(v); push(Scr.Pe(key)) } }
+        val top = ui.hbox()
+        top.addView(ui.icon(R.drawable.ic_person, Ui.ACCENT, 22))
+        top.addView(ui.text(pr.name, 16f, Ui.FG, true, lines = 1).apply { setPadding(ui.dp(8), 0, ui.dp(6), 0) }, ui.weight())
+        top.addView(ui.text("Profil ›", 14f, Ui.ACCENT, true))
+        c.addView(top)
+        val parts = listOfNotNull(
+            p?.get("pokoj")?.ifBlank { null }?.let { "pok. $it" },
+            p?.let { listOf(it["dyzur1"], it["dyzurWydz"]).firstOrNull { d -> d.isNotBlank() } }?.let { "dyżur: $it" },
+            "sprzęt: ${pr.own.count { it.status != Status.DISPOSED }}",
+            pr.loans.count { !it.returned }.let { if (it > 0) "rewersy: $it" else null }
+        )
+        c.addView(ui.text(parts.joinToString("  ·  "), 13f, Ui.DIM, lines = 2).apply { setPadding(ui.dp(30), ui.dp(2), 0, 0) })
+        return c
+    }
+
+    /** Wiersz przedmiotu w profilu / na liście: nazwa, numer, miejsce, dokąd przekazywany, nr wniosku; dotyk → karta przedmiotu. */
+    private fun itemRow(it: Item, showOwner: Boolean = false): View {
+        val sub = listOfNotNull(
+            it.numer,
+            if (showOwner) it.osoba.ifBlank { null } else null,
+            it.miejsce.ifBlank { null }?.let { m -> "📍 $m" },
+            if (it.status == Status.MOVE && it["doKogo"].isNotBlank()) "→ ${it["doKogo"]}" else null,
+            if (it.status == Status.DISPOSING && it["nrWniosku"].isNotBlank()) "wniosek ${it["nrWniosku"]}" else null,
+            if (it.status == Status.DISPOSED && it["dataLikw"].isNotBlank()) "zlikwidowano ${Text.date(it["dataLikw"])}" else null,
+            Db.loansOf(it.numer).firstOrNull { l -> !l.returned }?.let { l -> "rewers: ${l.osoba}" }
+        ).joinToString("  ·  ")
+        return ui.row("", it.nazwa, sub, null, { openItem(it.numer) })
+    }
+
+    private fun showPerson(key: String, keepScroll: Boolean) {
+        val y = scroll.scrollY
+        val pr = Db.profile(key)
+        val p = pr.person
+        if (p == null && pr.own.isEmpty() && pr.incoming.isEmpty() && pr.loans.isEmpty()) {
+            showPage("Osoba", back = true)
+            page.addView(ui.text(pr.name, 20f, Ui.FG, true), ui.lp(8))
+            page.addView(ui.hint("Nie ma tej osoby w bazie Pracownicy ani sprzętu na jej nazwisko."))
+            return
+        }
+        showPage("Osoba", back = true)
+        val head = ui.card(16)
+        head.addView(ui.text(listOfNotNull(p?.get("tytul")?.ifBlank { null }, pr.name).joinToString(" "), 20f, Ui.FG, true))
+        val role = listOfNotNull(p?.stanowisko?.ifBlank { null }, p?.get("zaklad")?.ifBlank { null }).joinToString(" · ")
+        if (role.isNotBlank()) head.addView(ui.text(role, 14f, Ui.DIM).apply { setPadding(0, ui.dp(4), 0, 0) })
+        val badges = ui.hbox().apply { setPadding(0, ui.dp(8), 0, 0) }
+        if (p != null && !p.active) badges.addView(ui.badge(p["status"], Color.parseColor("#E6E8EC"), Ui.DIM))
+        if (p != null && p.wykaz.isNotBlank() && !Text.norm(p.wykaz).equals(Text.norm(p.nazwa))) badges.addView(ui.badge("w wykazie: ${p.wykaz}", Ui.CARD2, Ui.FG))
+        if (badges.childCount > 0) { for (i in 1 until badges.childCount) (badges.getChildAt(i).layoutParams as? LinearLayout.LayoutParams)?.leftMargin = ui.dp(6); head.addView(badges) }
+        if (p == null) head.addView(ui.hint(if (Db.persons.isEmpty()) "Dane kontaktowe pojawią się po aktualizacji skryptu arkusza (nowa wersja wdrożenia)." else "Brak w bazie Pracownicy — dane tylko z wykazu środków. Połączysz ją w arkuszu: Pracownicy → „Nazwa w wykazie środków”."))
+        page.addView(head, ui.lp(6))
+
+        if (p != null) {
+            val rows = listOf(
+                "Pokój" to p["pokoj"], "Dyżur wydziałowy" to p["dyzurWydz"], "Dyżur dla studentów" to p["dyzur1"], "Dyżur (2)" to p["dyzur2"],
+                "Telefon" to p["telefon"], "Komórka" to p["komorka"], "E-mail" to p["email"], "Nr pracownika" to p["nrPrac"]
+            ).filter { it.second.isNotBlank() }
+            if (rows.isNotEmpty()) {
+                page.addView(ui.header("Kontakt i dyżury"))
+                val c = ui.card(8)
+                for ((i, r) in rows.withIndex()) {
+                    if (i > 0) c.addView(ui.divider())
+                    val act: (() -> Unit)? = when (r.first) {
+                        "Telefon", "Komórka" -> { { launch(Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + r.second.replace(Regex("[^0-9+]"), "").let { n -> if (n.length == 9) "+48$n" else n }))) } }
+                        "E-mail" -> { { launch(Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:" + r.second))) } }
+                        else -> null
+                    }
+                    c.addView(ui.row("", r.second, r.first, if (act != null) "›" else null, act).apply {
+                        // etykieta nad wartością (czytelniej przy długich dyżurach)
+                        val mid = getChildAt(0) as LinearLayout
+                        val v = mid.getChildAt(0); val l = mid.getChildAt(1); mid.removeAllViews(); mid.addView(l); mid.addView(v)
+                        (v as TextView).setTextIsSelectable(act == null)
+                    })
+                }
+                page.addView(c)
+            }
+        }
+
+        // sprzęt na stanie, pogrupowany według statusu
+        val inUse = pr.own.filter { it.status != Status.DISPOSED }
+        page.addView(ui.header("Sprzęt na stanie" + if (pr.own.isNotEmpty()) " · " + Db.summary(inUse) else ""))
+        if (pr.own.isEmpty()) page.addView(ui.hint("Brak sprzętu na tym nazwisku w wykazie."))
+        val groups = listOf(Status.MOVE, Status.DISPOSE, Status.DISPOSING, Status.NONE)
+        for (g in groups) {
+            val l = pr.own.filter { it.status == g }
+            if (l.isEmpty()) continue
+            val (bg, fg) = statusColors(g)
+            val c = ui.card(6)
+            c.addView(ui.hbox().apply {
+                setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(2))
+                addView(ui.badge(Status.label(g) + " · ${l.size}", bg, fg))
+            })
+            val limit = if (g == Status.NONE) 40 else 200
+            for ((i, it) in l.take(limit).withIndex()) { if (i > 0) c.addView(ui.divider()); c.addView(itemRow(it)) }
+            if (l.size > limit) c.addView(ui.link("Pokaż wszystkie (${l.size}) na liście ›") { closeAll(); selectMode(Mode.PERSON, focus = false); setQuery(pr.name); runLive() })
+            page.addView(c, ui.lp(6))
+        }
+        val disposed = pr.own.filter { it.status == Status.DISPOSED }
+        if (disposed.isNotEmpty()) {
+            val c = ui.card(6)
+            c.addView(ui.link((if (showDisposed) "Ukryj" else "Pokaż") + " zlikwidowane (${disposed.size})") { showDisposed = !showDisposed; render(keepScroll = true) }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL })
+            if (showDisposed) for (it in disposed) { c.addView(ui.divider()); c.addView(itemRow(it)) }
+            page.addView(c, ui.lp(6))
+        }
+
+        if (pr.incoming.isNotEmpty()) {
+            page.addView(ui.header("Przekazywane do tej osoby · ${pr.incoming.size}"))
+            val c = ui.card(6)
+            for ((i, it) in pr.incoming.withIndex()) { if (i > 0) c.addView(ui.divider()); c.addView(itemRow(it, showOwner = true)) }
+            page.addView(c)
+        }
+
+        page.addView(ui.header("Rewersy"))
+        val lc = ui.card(6)
+        for ((i, l) in pr.loans.withIndex()) { if (i > 0) lc.addView(ui.divider()); lc.addView(loanRow(l, showPerson = false)) }
+        if (pr.loans.isEmpty()) lc.addView(ui.hint("Brak rewersów.").apply { setPadding(ui.dp(8), ui.dp(8), 0, ui.dp(4)) })
+        lc.addView(ui.link("+ Wystaw rewers tej osobie") { newLoan(null, p?.nazwa ?: pr.name) }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL })
+        page.addView(lc)
+        if (keepScroll) scroll.post { scroll.scrollTo(0, y) } else scroll.post { scroll.scrollTo(0, 0) }
+    }
+
+    private fun launch(i: Intent) { try { startActivity(i) } catch (_: Throwable) { Toaster.show(this, "Brak aplikacji do otwarcia") } }
+
+    // ---------- rewersy ----------
+
+    private fun loanColors(s: Loan.State): Pair<Int, Int> = when (s) {
+        Loan.State.OVERDUE -> Color.parseColor("#FDECEA") to Ui.RED
+        Loan.State.SOON -> Color.parseColor("#FFF1E0") to Ui.ORANGE
+        Loan.State.RETURNED -> Color.parseColor("#E6E8EC") to Ui.DIM
+        Loan.State.ACTIVE -> Color.parseColor("#E3EDFB") to Ui.ACCENT
+    }
+
+    /** Wiersz rewersu: sprzęt, osoba, termin, stan; dotyk → karta rewersu. */
+    private fun loanRow(l: Loan, showPerson: Boolean = true, showItem: Boolean = true): View {
+        val st = l.state(today())
+        val title = if (showItem) l["nazwa"].ifBlank { l.numer } else (if (showPerson) l.osoba else l.nr)
+        val sub = listOfNotNull(
+            l.nr.takeIf { showItem || showPerson },
+            l.osoba.takeIf { showPerson && showItem },
+            if (l.returned) "zwrócono ${Text.date(l["zwrotData"])}".trimEnd() else "do ${Text.date(l.zwrotPlan)}"
+        ).joinToString("  ·  ")
+        val r = ui.row("", title, sub, null, { openLoan(l.nr) })
+        val (bg, fg) = loanColors(st)
+        r.addView(ui.badge(st.label, bg, fg))
+        return r
+    }
+
+    private fun showLoans(tab: Int, keepScroll: Boolean) {
+        val y = scroll.scrollY
+        showPage("Rewersy", back = true)
+        val today = today()
+        val all = Db.loans
+        val active = all.filter { !it.returned }.sortedBy { it.zwrotPlan }
+        val overdue = active.filter { it.state(today) == Loan.State.OVERDUE }
+        val returned = all.filter { it.returned }.sortedByDescending { it["zwrotData"].ifBlank { it.data } }
+        page.addView(ui.button("+ Nowy rewers", primary = true) { newLoan(null, null) }, ui.lp(6))
+        page.addView(ui.segmented(listOf("Aktywne · ${active.size}", "Po terminie · ${overdue.size}", "Zwrócone · ${returned.size}"), tab) { t ->
+            stack[stack.size - 1] = Scr.Lo(t); render()
+        }, ui.lp(12))
+        val list = when (tab) { 1 -> overdue; 2 -> returned; else -> active }
+        val c = ui.card(6)
+        for ((i, l) in list.withIndex()) { if (i > 0) c.addView(ui.divider()); c.addView(loanRow(l)) }
+        if (list.isEmpty()) c.addView(ui.hint(when {
+            Db.script in 1..2 -> "Skrypt arkusza jest w starej wersji — w Apps Script: Wdróż → Zarządzaj wdrożeniami → ✎ → Wersja: Nowa wersja → Wdróż. Potem odśwież bazę (⟳)."
+            tab == 1 -> "Nic po terminie."
+            tab == 2 -> "Brak zwróconych rewersów."
+            else -> "Brak wypożyczonego sprzętu. Rewers wystawisz tu albo z karty przedmiotu."
+        }).apply { setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8)) })
+        page.addView(c, ui.lp(8))
+        page.addView(ui.hint("Rejestr jest w arkuszu (zakładka „Rewersy”), PDF-y w folderze „FAI — rewersy” na Dysku.").apply { setPadding(ui.dp(4), ui.dp(14), ui.dp(4), 0) })
+        if (keepScroll) scroll.post { scroll.scrollTo(0, y) } else scroll.post { scroll.scrollTo(0, 0) }
+    }
+
+    private fun showLoan(nr: String, keepScroll: Boolean) {
+        val l = Db.loanByNr(nr) ?: run { gone(); return }
+        val y = scroll.scrollY
+        showPage("Rewers", back = true)
+        val st = l.state(today())
+        val head = ui.card(16)
+        head.addView(ui.text("Rewers ${l.nr}", 20f, Ui.FG, true))
+        val (bg, fg) = loanColors(st)
+        head.addView(ui.hbox().apply {
+            setPadding(0, ui.dp(8), 0, 0)
+            addView(ui.badge(st.label, bg, fg))
+            if (Queue.all().any { q -> q.zwrot == l.nr }) addView(ui.badge("⏳ czeka na wysłanie", Ui.YELLOW_BG, Ui.ORANGE), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = ui.dp(6) })
+        })
+        page.addView(head, ui.lp(6))
+
+        val c = ui.card(8)
+        fun line(label: String, value: String, onClick: (() -> Unit)? = null) {
+            if (value.isBlank()) return
+            if (c.childCount > 0) c.addView(ui.divider())
+            c.addView(ui.row("", value, label, if (onClick != null) "›" else null, onClick).apply {
+                val mid = getChildAt(0) as LinearLayout
+                val v = mid.getChildAt(0) as TextView; val lb = mid.getChildAt(1); mid.removeAllViews(); mid.addView(lb); mid.addView(v)
+                if (onClick != null) { v.setTextColor(Ui.ACCENT); v.typeface = Typeface.DEFAULT_BOLD } else v.setTextIsSelectable(true)
+            })
+        }
+        val item = Db.byNumer(l.numer)
+        line("Sprzęt", (item?.nazwa ?: l["nazwa"]) + "\n" + l.numer, if (item != null) ({ openItem(l.numer) }) else null)
+        line("Wypożyczający", l.osoba) { openPerson(l.osoba, l.pid) }
+        line("Data wystawienia", Text.date(l.data))
+        line("Termin zwrotu", Text.date(l.zwrotPlan))
+        if (l.returned) line("Zwrócono", Text.date(l["zwrotData"]).ifBlank { "tak" })
+        line("Uzasadnienie", l["uzasad"])
+        line("Nr seryjny", l["serial"])
+        line("Wartość", l["wartosc"].replace(",", ".").toDoubleOrNull()?.let { Text.money(it) } ?: l["wartosc"])
+        line("Uwagi", l["uwagi"])
+        page.addView(c, ui.lp(8))
+
+        if (l["pdf"].startsWith("http")) page.addView(ui.button("Otwórz PDF rewersu") { launch(Intent(Intent.ACTION_VIEW, Uri.parse(l["pdf"]))) }, ui.lp(10))
+        if (!l.returned) page.addView(ui.button("Oznacz jako zwrócony", primary = true) {
+            confirm("Sprzęt wrócił?", "Rewers ${l.nr} zostanie oznaczony jako zwrócony (data: dziś).") { Sync.returnLoan(this, l); Toaster.show(this, "Zapisano zwrot") }
+        }, ui.lp(10))
+        else page.addView(ui.link("Cofnij zwrot (to pomyłka)") { confirm("Cofnąć zwrot?", "Rewers ${l.nr} znów będzie aktywny.") { Sync.returnLoan(this, l, undo = true) } }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }, ui.lp(6))
+        if (keepScroll) scroll.post { scroll.scrollTo(0, y) } else scroll.post { scroll.scrollTo(0, 0) }
+    }
+
+    /** Sekcja „Rewersy” na karcie przedmiotu: aktywny rewers, historia, „Wystaw rewers”. */
+    private fun loansSection(it: Item) {
+        val ls = Db.loansOf(it.numer)
+        if (ls.isEmpty() && it.status == Status.DISPOSED) return
+        page.addView(ui.header("Rewersy"))
+        val c = ui.card(6)
+        for ((i, l) in ls.withIndex()) { if (i > 0) c.addView(ui.divider()); c.addView(loanRow(l, showPerson = true, showItem = false)) }
+        if (ls.isEmpty()) c.addView(ui.hint("Ten sprzęt nie był wypożyczany na rewers.").apply { setPadding(ui.dp(8), ui.dp(8), 0, ui.dp(4)) })
+        if (it.status != Status.DISPOSED) c.addView(ui.link("+ Wystaw rewers") { newLoan(it.numer, null) }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL })
+        page.addView(c)
+    }
+
+    /**
+     * Formularz nowego rewersu: sprzęt (numer / skan), wypożyczający (z listy Pracownicy), uzasadnienie, okres, mój podpis.
+     * Numer, PDF i wpis w rejestrze robi arkusz — potrzebne połączenie.
+     */
+    private fun newLoan(numer: String?, person: String?) {
+        if (Db.script in 1..2) {
+            AlertDialog.Builder(this).setTitle("Potrzebna nowa wersja skryptu")
+                .setMessage("Arkusz ma jeszcze starą wersję wdrożenia. W Apps Script: Wdróż → Zarządzaj wdrożeniami → ✎ (edytuj) → Wersja: Nowa wersja → Wdróż. Potem w aplikacji odśwież bazę (⟳).")
+                .setPositiveButton("OK", null).show()
+            return
+        }
+        val opId = java.util.UUID.randomUUID().toString()
+        val box = ui.vbox(18)
+        box.addView(ui.text("Sprzęt", 13f, Ui.DIM))
+        val nr = ui.field("Numer PN, seryjny albo stary", numer.orEmpty())
+        val nrRow = ui.hbox()
+        nrRow.addView(nr, ui.weight())
+        val itemInfo = ui.hint("")
+        nrRow.addView(iconBtn(R.drawable.ic_barcode, "Skanuj kod") {
+            val opts = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_ALL_FORMATS).enableAutoZoom().build()
+            try { GmsBarcodeScanning.getClient(this, opts).startScan().addOnSuccessListener { bc -> nr.setText((bc.rawValue ?: "").trim()) } } catch (_: Throwable) { Toaster.show(this, "Skaner niedostępny") }
+        })
+        box.addView(nrRow, ui.lp(2))
+        box.addView(itemInfo)
+        fun resolveItem(): Item? = Db.findCode(nr.text.toString()).exact.singleOrNull()
+            ?: Db.items.filter { x -> x["serial"].isNotBlank() && Text.code(x["serial"]) == Text.code(nr.text.toString()) }.singleOrNull()
+        fun updateInfo() {
+            val q = nr.text.toString().trim()
+            val it = resolveItem()
+            itemInfo.text = when {
+                q.isEmpty() -> "Wpisz albo zeskanuj numer."
+                it == null -> if (Db.findCode(q).exact.size > 1) "⚠ Ten numer ma kilka pozycji — wpisz PN." else "✗ Nie ma takiego numeru w bazie."
+                else -> "✓ ${it.nazwa} · na stanie: ${it.osoba}" + (if (it.status.isNotBlank()) " · ⚠ ${Status.label(it.status)}" else "")
+            }
+            itemInfo.setTextColor(if (it == null && q.isNotEmpty()) Ui.RED else Ui.DIM)
+        }
+        nr.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) { updateInfo() }
+        })
+        updateInfo()
+
+        box.addView(ui.text("Wypożyczający", 13f, Ui.DIM), ui.lp(12))
+        val names = (Db.persons.filter { it.active }.map { it.nazwa } + Db.people).filter { it.isNotBlank() }.distinctBy { Db.personKey(it) }.sortedBy { Text.norm(it) }
+        val who = AutoCompleteTextView(this).apply {
+            setText(person.orEmpty()); hint = "Nazwisko i imię"; isSingleLine = true; threshold = 1; textSize = 16f; setTextColor(Ui.FG); setHintTextColor(Ui.DIM)
+            background = ui.rounded(Ui.CARD, 12, Ui.LINE); minHeight = ui.dp(48); setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10))
+            setAdapter(ArrayAdapter(this@MainActivity, android.R.layout.simple_dropdown_item_1line, names))
+        }
+        box.addView(who, ui.lp(2))
+
+        box.addView(ui.text("Uzasadnienie", 13f, Ui.DIM), ui.lp(12))
+        val why = ui.field("np. praca zdalna, badania terenowe", lines = 2)
+        box.addView(why, ui.lp(2))
+
+        val max = Db.rewersMax.coerceIn(1, 12)
+        var months = max
+        box.addView(ui.text("Okres (miesiące, maks. $max)", 13f, Ui.DIM), ui.lp(12))
+        val monthsBox = ui.vbox()
+        val dueInfo = ui.hint("")
+        fun drawMonths() {
+            monthsBox.removeAllViews()
+            monthsBox.addView(ui.segmented((1..max).map { it.toString() }, months - 1) { i -> months = i + 1; drawMonths() })
+            val cal = java.util.Calendar.getInstance().apply { add(java.util.Calendar.MONTH, months) }
+            dueInfo.text = "Zwrot do " + SimpleDateFormat("dd.MM.yyyy", Locale.ROOT).format(cal.time)
+        }
+        drawMonths()
+        box.addView(monthsBox, ui.lp(2))
+        box.addView(dueInfo)
+
+        val sign = android.widget.CheckBox(this).apply { text = "Wstaw mój podpis (osoba materialnie odpowiedzialna)"; textSize = 14f; setTextColor(Ui.FG) }
+        box.addView(sign, ui.lp(10))
+        box.addView(ui.hint("Podpisy wypożyczającego i kierownika zostają puste — do podpisu na wydruku."))
+
+        val dlg = AlertDialog.Builder(this).setTitle("Nowy rewers").setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Wystaw", null).setNegativeButton("Anuluj", null).create()
+        dlg.setOnShowListener {
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val item = resolveItem()
+                val name = who.text.toString().trim()
+                if (item == null) { Toaster.show(this, "Wybierz sprzęt z bazy"); return@setOnClickListener }
+                if (item.status == Status.DISPOSED) { Toaster.show(this, "Sprzęt jest zlikwidowany — bez rewersu"); return@setOnClickListener }
+                if (name.isEmpty()) { Toaster.show(this, "Wpisz wypożyczającego"); return@setOnClickListener }
+                val p = Db.personFor(name)
+                val active = Db.loansOf(item.numer).firstOrNull { l -> !l.returned }
+                val warn = listOfNotNull(
+                    if (item.status.isNotBlank()) "status sprzętu: „${Status.label(item.status)}”" else null,
+                    if (item["serial"].isBlank()) "brak numeru seryjnego (pole „numer fabryczny” będzie puste)" else null,
+                    if (why.text.isBlank()) "puste uzasadnienie" else null,
+                    if (active != null) "sprzęt ma niezwrócony rewers ${active.nr} (${active.osoba})" else null,
+                    if (p == null) "„$name” nie ma w bazie Pracownicy — dane osoby trzeba będzie dopisać na wydruku" else null,
+                    if (sign.isChecked && !Text.samePerson(item.osoba, Db.ja)) "Twój podpis, choć sprzęt jest na stanie: ${item.osoba}" else null
+                )
+                val req = org.json.JSONObject().put("numer", item.numer).put("uzasad", why.text.toString().trim()).put("miesiace", months)
+                    .put("podpis", sign.isChecked).put("mimo", active != null)
+                if (p != null) req.put("pid", p.id) else req.put("osoba", name)
+                val go = {
+                    val wait = AlertDialog.Builder(this).setMessage("Wystawiam rewers… (arkusz tworzy PDF, to trwa kilka sekund)").setCancelable(false).show()
+                    Sync.createLoan(this, opId, req) { loan, err ->
+                        try { wait.dismiss() } catch (_: Throwable) {}
+                        if (loan != null) { dlg.dismiss(); Toaster.show(this, "Rewers ${loan.nr} zapisany"); openLoan(loan.nr) }
+                        else AlertDialog.Builder(this).setTitle("Rewers nie został wystawiony").setMessage((err ?: "Nieznany błąd") + "\n\nFormularz zostaje — możesz spróbować ponownie (nie powstanie drugi rewers).").setPositiveButton("OK", null).show()
+                    }
+                }
+                if (warn.isEmpty()) go()
+                else AlertDialog.Builder(this).setTitle("Sprawdź przed wystawieniem").setMessage("• " + warn.joinToString("\n• ") + "\n\nWystawić mimo to?")
+                    .setPositiveButton("Wystaw") { _, _ -> go() }.setNegativeButton("Wróć", null).show()
+            }
+        }
+        dlg.show()
     }
 
     // ---------- pomocnicze ----------

@@ -73,6 +73,48 @@ object Sync {
         flushAsync(ctx)
     }
 
+    /** Zwrot rewersu (albo cofnięcie zwrotu): jak każda zmiana — od razu w telefonie, potem do arkusza. */
+    fun returnLoan(ctx: Context, loan: Loan, undo: Boolean = false) {
+        val op = Op(UUID.randomUUID().toString(), loan.numer, emptyMap(), zwrot = loan.nr, cofnij = undo)
+        Queue.add(op)
+        Db.applyLocal(op)
+        changed()
+        flushAsync(ctx)
+    }
+
+    /**
+     * Nowy rewers — tylko przy połączeniu (numer nadaje arkusz). [opId] stały dla jednego formularza: ponowienie po zerwanym
+     * połączeniu nie wystawi drugiego rewersu, tylko zwróci ten sam. Wynik (rewers albo błąd) na wątku głównym.
+     */
+    fun createLoan(ctx: Context, opId: String, req: JSONObject, done: (Loan?, String?) -> Unit) {
+        val app = ctx.applicationContext
+        if (!Prefs.configured(app)) { done(null, "Brak połączenia z arkuszem — ustaw adres i klucz"); return }
+        busy = true; changed()
+        exec.execute {
+            var loan: Loan? = null
+            var err: String? = null
+            try {
+                val op = JSONObject().put("id", opId).put("dev", Prefs.device(app)).put("rewers", req)
+                val res = JSONObject(post(app, JSONObject().put("key", Prefs.key(app)).put("ops", JSONArray().put(op)).toString()))
+                if (!res.optBoolean("ok")) throw IllegalStateException(res.optString("error", "błąd skryptu"))
+                val r = res.optJSONArray("results")?.optJSONObject(0) ?: throw IllegalStateException("Arkusz nie odpowiedział na rewers")
+                if (!r.optBoolean("ok")) throw IllegalStateException(r.optString("error", "Arkusz odrzucił rewers"))
+                val o = r.optJSONObject("loan") ?: throw IllegalStateException("Rewers zapisany, ale arkusz nie zwrócił numeru — odśwież bazę")
+                Db.applyServerLoan(o)
+                loan = Db.loanByNr(o.optString("nr"))
+                // świeża baza (rejestr, „Zmiany”) — zapisana w telefonie
+                try { Db.applySnapshot(JSONObject(get(app, "snapshot")), app) } catch (_: Throwable) {}
+                loan = Db.loanByNr(o.optString("nr")) ?: loan
+            } catch (t: Throwable) {
+                err = friendly(t).let { if (it.startsWith("Brak internetu")) "Brak internetu — rewers wystawia się tylko przy połączeniu z arkuszem" else it }
+            }
+            busy = false
+            val l = loan; val e = err
+            main.post { done(l, e) }
+            changed()
+        }
+    }
+
     fun flushAsync(ctx: Context) {
         if (!Prefs.configured(ctx)) return
         val app = ctx.applicationContext
@@ -119,18 +161,23 @@ object Sync {
             val res = JSONObject(post(ctx, body.toString()))
             if (!res.optBoolean("ok")) throw IllegalStateException(res.optString("error", "błąd skryptu"))
             val done = HashSet<String>()
+            var loans = false
             val results = res.optJSONArray("results") ?: JSONArray()
             for (i in 0 until results.length()) {
                 val r = results.getJSONObject(i)
                 val id = r.optString("id")
                 done += id
-                if (r.optBoolean("ok")) r.optJSONArray("row")?.let { Db.applyServerRow(it) }
+                if (r.optBoolean("ok")) {
+                    r.optJSONArray("row")?.let { Db.applyServerRow(it) }
+                    r.optJSONObject("loan")?.let { Db.applyServerLoan(it); loans = true }
+                }
                 else synchronized(rejected) { rejected += (batch.firstOrNull { it.id == id }?.numer ?: "") + ": " + r.optString("error") }
             }
             if (done.isEmpty()) return
             Queue.remove(done)
-            if (results.length() > 0 && (0 until results.length()).any { !results.getJSONObject(it).optBoolean("ok") }) {
-                // coś odrzucone → odśwież bazę z arkusza, żeby telefon nie pokazywał zmiany, której tam nie ma
+            if (loans || results.length() > 0 && (0 until results.length()).any { !results.getJSONObject(it).optBoolean("ok") }) {
+                // coś odrzucone → odśwież bazę z arkusza, żeby telefon nie pokazywał zmiany, której tam nie ma;
+                // zwrot rewersu → zapisz w telefonie aktualny rejestr
                 try { Db.applySnapshot(JSONObject(get(ctx, "snapshot")), ctx) } catch (_: Throwable) {}
             }
         }
