@@ -132,7 +132,8 @@ object Sync {
                 flush(app)
                 val ping = JSONObject(get(app, "ping"))
                 if (!ping.optBoolean("ok")) throw IllegalStateException(ping.optString("error", "błąd skryptu"))
-                if (force || ping.optLong("version") != Db.version || Db.items.isEmpty()) {
+                // nowa wersja skryptu (np. 3: pracownicy i rewersy) → pełne pobranie, nawet gdy dane się nie zmieniły
+                if (force || ping.optLong("version") != Db.version || ping.optInt("script", 0) != Db.script || Db.items.isEmpty()) {
                     val snap = JSONObject(get(app, "snapshot"))
                     if (!snap.optBoolean("ok")) throw IllegalStateException(snap.optString("error", "błąd skryptu"))
                     Db.applySnapshot(snap, app)
