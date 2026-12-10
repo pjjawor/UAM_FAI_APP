@@ -73,7 +73,6 @@ class MainActivity : Activity() {
     }
     private val stack = ArrayList<Scr>()
     private val ys = ArrayList<Int>()
-    private var showReturned = false
     private var showDisposed = false
     /** Lista według statusu (z menu list) albo null. */
     private var statusList: String? = null
@@ -532,7 +531,8 @@ class MainActivity : Activity() {
             is Scr.Pe -> showPerson(s.key, keepScroll)
             is Scr.Lo -> showLoans(s.tab, keepScroll)
             is Scr.Ln -> showLoan(s.nr, keepScroll)
-            null -> if (results.isNotEmpty() || statusList != null) showList() else showHome()
+            // pod spodem: lista statusu, wyniki wyszukiwania (liczone od nowa — z kartami osób w trybie „Osoba”) albo ekran główny
+            null -> if (statusList != null) showList() else if (search.text.isNotBlank()) runLive() else if (results.isNotEmpty()) showList() else showHome()
         }
     }
 
