@@ -49,6 +49,9 @@ class FaiTest {
         rows.put(row("40/004296", "491-14838", "Laptop Beta 13", "Wiśniewska Łucja", "2010-03-04", 5177.19, "sala A", Status.DISPOSING, "00697/26/A"))
         for (i in 0 until 30) rows.put(row("PN/00879%02d".format(i), "KRZZY", "Krzesło konferencyjne", if (i % 2 == 0) "Nowak Jan" else "Kowalska Anna", "2003-12-31", 204.96, if (i < 10) "sala 94" else ""))
         rows.put(row("PN/0284516", "KMPTR", "Komputer stacjonarny PC3", "Kowalska Anna", "2015-08-21", 2395.75, "", Status.MOVE))
+        rows.put(row("PN/0350001", "", "Monitor 24 Gamma", "Zieliński Piotr", "2022-05-10", 899.0, "pokój 12"))
+        rows.put(row("PN/0350002", "", "Stacja dokująca Delta", "Zieliński Piotr", "2022-05-10", 650.0, "pokój 12"))
+        rows.put(row("PN/0350003", "", "Projektor Epsilon", "Lewandowski Marek", "2019-09-01", 2100.0, "sala 94"))
         rows.put(row("PN/0046084", "BIURK-000714", "BIURKO Z DOSTAWKĄ", "Żółkiewski Łukasz", "2005-12-31", 549.0, "pokój 7.3", Status.DISPOSED))
         return JSONObject().put("ok", true).put("version", 7).put("columns", JSONArray(cols))
             .put("fixed", JSONArray(listOf("stary", "nazwa", "osoba", "pole", "data", "wartosc", "ilosc")))
@@ -59,6 +62,7 @@ class FaiTest {
                 put(JSONArray(listOf("P-0001", "Kowalska Anna", "Anna", "Kowalska", "dr hab.", "profesor uczelni", "", "Zakład Psychologii", "84", "61 829 00 01", "", "anna.kowalska@example.org", "", "pon. 10–11", "", "aktywny", "Kowalska Anna", "")))
                 put(JSONArray(listOf("P-0002", "Nowak Jan", "Jan", "Nowak", "mgr", "specjalista", "", "Biuro", "7.3", "", "600 100 200", "jan.nowak@example.org", "", "", "", "aktywny", "Nowak Jan", "")))
                 put(JSONArray(listOf("P-0003", "Wiśniewska Łucja", "Łucja", "Wiśniewska", "", "adiunkt", "", "Zakład B", "12", "", "", "", "wt. 12–13", "śr. 9–10", "", "aktywny", "", "")))
+                put(JSONArray(listOf("P-0004", "Zieliński Piotr", "Piotr", "Zieliński", "dr", "asystent", "", "Zakład B", "12", "", "", "", "", "", "", "brak na liście", "Zieliński Piotr", "")))
             })
             .put("rewersyCols", JSONArray(loanCols)).put("rewersy", JSONArray().apply {
                 put(JSONArray(listOf("R/2026/001", "2026-06-01", "PN/0332077", "Notebook Alfa 14 i5/16GB/512GB", "", 4601.18, "Jan Nowak", "P-0002", "praca zdalna", "2026-12-01", "PO TERMINIE", false, "", "https://example.org/r1.pdf", "2026-06-01 10:00", "")))
@@ -156,7 +160,7 @@ class FaiTest {
     // ---------- osoby i rewersy: jedno nazwisko = jeden profil ----------
 
     @Test fun oneProfileWhereverTheNameComesFrom() {
-        assertEquals(3, Db.persons.size); assertEquals(2, Db.loans.size)
+        assertEquals(4, Db.persons.size); assertEquals(2, Db.loans.size)
         // nazwisko z wykazu, „Imię Nazwisko” z rewersu, ID z rewersu — ten sam klucz profilu
         val k = Db.personKey("Nowak Jan")
         assertEquals("id:P-0002", k)
@@ -176,6 +180,26 @@ class FaiTest {
         // tryb Osoba: osoby pasujące do zapytania
         assertEquals(listOf("id:P-0002"), Db.findPersons("nowak"))
         assertEquals(listOf("Żółkiewski Łukasz"), Db.findPersons("zolk"))
+    }
+
+    @Test fun equipmentOfPeopleOffTheEmployeeList() {
+        // na liście: brak ostrzeżenia
+        assertEquals(null, Db.offReason("Nowak Jan"))
+        assertEquals(null, Db.offReason("Jan Nowak", "P-0002"))
+        // zniknął z importowanej listy / nazwisko z wykazu bez pary
+        assertEquals("brak na liście", Db.offReason("Zieliński Piotr"))
+        assertEquals(OFF_UNLINKED, Db.offReason("Lewandowski Marek"))
+        val off = Db.offList()
+        // Żółkiewski ma tylko zlikwidowany sprzęt → nie ma go na liście; najpierw „brak na liście”, potem „nie powiązano”
+        assertEquals(listOf("id:P-0004", "Lewandowski Marek"), off.map { it.key })
+        assertEquals(2, off[0].items.size); assertEquals(listOf("PN/0350003"), off[1].items.map { it.numer })
+        // aktywny rewers osoby, której zabrakło na liście
+        Db.setPersons(Db.persons.map { if (it.id == "P-0002") Person(it.f + ("status" to "nieaktywny")) else it })
+        val jan = Db.offList().first { it.key == "id:P-0002" }
+        assertEquals("nieaktywny", jan.reason); assertEquals(listOf("R/2026/001"), jan.loans.map { it.nr })
+        // bez bazy Pracownicy (stary skrypt) nic nie ostrzega
+        Db.setPersons(emptyList())
+        assertTrue(Db.offList().isEmpty()); assertEquals(null, Db.offReason("Lewandowski Marek"))
     }
 
     @Test fun loanStatesAndReturnOp() {
@@ -338,7 +362,7 @@ class FaiTest {
         val root = act.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
         val home = texts(root)
         assertTrue(home.contains("Numer") && home.contains("Nazwa") && home.contains("Osoba") && home.contains("Miejsce"))
-        assertTrue(home.any { it.startsWith("Do likwidacji") })
+        assertTrue(home.any { it.startsWith("Do likwidacji") } && home.contains("Inne listy") && !home.contains("Zlikwidowane"))
         save(root, "fai_home.png")
 
         // skan / wpisanie kodu → od razu karta
@@ -410,6 +434,20 @@ class FaiTest {
         assertTrue("rewers: $ln", ln.contains("Rewers R/2026/001") && ln.contains("Oznacz jako zwrócony"))
         save(root, "fai_loan.png")
         act.onBackPressed(); act.onBackPressed()
+        // spoza listy pracowników: lista i ostrzeżenie w profilu
+        os.invoke(act, "@off")
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        val offTxt = texts(root)
+        assertTrue("spoza listy: $offTxt", offTxt.contains("Zieliński Piotr") && offTxt.contains("brak na liście") && offTxt.contains("Lewandowski Marek") && offTxt.contains("nie powiązano"))
+        save(root, "fai_off_list.png")
+        m.invoke(act, "Zieliński Piotr", "")
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertTrue(texts(root).contains("⚠ Spoza listy pracowników"))
+        save(root, "fai_off_profile.png")
+        m.invoke(act, "Kowalska Anna", "")
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertFalse(texts(root).contains("⚠ Spoza listy pracowników"))
+        act.onBackPressed(); act.onBackPressed(); act.onBackPressed()
 
         val set = Robolectric.buildActivity(SettingsActivity::class.java, Intent(app, SettingsActivity::class.java)).setup().get()
         val sroot = set.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)

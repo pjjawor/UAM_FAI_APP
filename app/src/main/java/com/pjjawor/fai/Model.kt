@@ -245,6 +245,37 @@ object Db {
         return Profile(p, name, own, incoming, loansSorted)
     }
 
+    /** Czy nazwisko (z pidem) jest spoza listy pracowników: null = jest na liście (albo baza Pracownicy jeszcze pusta). */
+    fun offReason(name: String, pid: String = ""): String? {
+        if (persons.isEmpty() || (name.isBlank() && pid.isBlank())) return null
+        return offReason(personById(pid) ?: personFor(name))
+    }
+    fun offReason(p: Person?): String? = when {
+        persons.isEmpty() -> null
+        p == null -> OFF_UNLINKED
+        p.active -> null
+        else -> p["status"]
+    }
+
+    /** Sprzęt (bez zlikwidowanego) i aktywne rewersy u osób spoza listy pracowników, pogrupowane według osoby. */
+    fun offList(): List<OffPerson> {
+        if (persons.isEmpty()) return emptyList()
+        val keyOf = HashMap<String, String?>()   // nazwisko → klucz profilu albo null (na liście)
+        fun key(name: String, pid: String = ""): String? = keyOf.getOrPut(name + "\u0000" + pid) {
+            val p = personById(pid) ?: personFor(name)
+            if (offReason(p) == null) null else if (p != null) "id:" + p.id else name.trim()
+        }
+        val its = LinkedHashMap<String, MutableList<Item>>()
+        val lns = LinkedHashMap<String, MutableList<Loan>>()
+        for (it in items) if (it.status != Status.DISPOSED && it.osoba.isNotBlank()) key(it.osoba)?.let { k -> its.getOrPut(k) { ArrayList() } += it }
+        for (l in loans) if (!l.returned) key(l.osoba, l.pid)?.let { k -> lns.getOrPut(k) { ArrayList() } += l }
+        return (its.keys + lns.keys).map { k ->
+            val p = if (k.startsWith("id:")) personById(k.removePrefix("id:")) else null
+            OffPerson(k, p?.nazwa ?: k, offReason(p) ?: OFF_UNLINKED,
+                its[k].orEmpty().sortedWith(compareBy({ Text.norm(it.nazwa) }, { it.numer })), lns[k].orEmpty())
+        }.sortedWith(compareBy({ it.reason == OFF_UNLINKED }, { Text.norm(it.name) }))
+    }
+
     /** Tryb „Osoba”: osoby pasujące do zapytania (z bazy Pracownicy i nazwiska z wykazu bez pary). */
     fun findPersons(q: String): List<String> {
         val words = Text.norm(q).split(' ').filter { it.isNotEmpty() }
@@ -424,6 +455,12 @@ class Person(val f: Map<String, String>) {
     val stanowisko get() = this["stanowiskoDok"].ifBlank { this["stanowisko"] }
     val active get() = this["status"].let { it.isBlank() || it == "aktywny" }
 }
+
+/** Powód „spoza listy” dla nazwiska z wykazu, którego nie połączono z nikim z zakładki Pracownicy. */
+const val OFF_UNLINKED = "nie powiązano"
+
+/** Osoba spoza listy pracowników z jej sprzętem i aktywnymi rewersami. */
+class OffPerson(val key: String, val name: String, val reason: String, val items: List<Item>, val loans: List<Loan>)
 
 /** Profil osoby: dane (jeśli jest w bazie Pracownicy), sprzęt na stanie, sprzęt przekazywany do niej, rewersy. */
 class Profile(val person: Person?, val name: String, val own: List<Item>, val incoming: List<Item>, val loans: List<Loan>)

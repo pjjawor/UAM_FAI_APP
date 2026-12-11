@@ -136,16 +136,16 @@ class Ui(val a: Activity) {
     }
 
     /** Wiersz listy: ikona, tytuł, opis, wartość po prawej; min. 56 dp. */
-    fun row(icon: String, title: String, sub: String? = null, value: String? = null, onClick: (() -> Unit)? = null, onLong: (() -> Unit)? = null): LinearLayout {
+    fun row(icon: String, title: String, sub: String? = null, value: String? = null, onClick: (() -> Unit)? = null, onLong: (() -> Unit)? = null, compact: Boolean = false): LinearLayout {
         val r = hbox().apply {
-            minimumHeight = dp(56); setPadding(dp(4), dp(8), dp(4), dp(8))
+            minimumHeight = dp(if (compact) 46 else 56); setPadding(dp(4), dp(if (compact) 5 else 8), dp(4), dp(if (compact) 5 else 8))
             if (onClick != null) { background = touchBg(Color.TRANSPARENT, 12); setOnClickListener { onClick() } }
             if (onLong != null) setOnLongClickListener { onLong(); true }
         }
         if (icon.isNotEmpty()) r.addView(TextView(a).apply { text = icon; textSize = 20f; gravity = Gravity.CENTER; minWidth = dp(36) })
         val mid = vbox().apply { setPadding(dp(if (icon.isEmpty()) 2 else 8), 0, dp(6), 0) }
-        mid.addView(text(title, 16f, FG, lines = 2))
-        if (!sub.isNullOrEmpty()) mid.addView(text(sub, 13f, DIM, lines = 2))
+        mid.addView(text(title, if (compact) 15f else 16f, FG, lines = 2))
+        if (!sub.isNullOrEmpty()) mid.addView(text(sub, if (compact) 12f else 13f, DIM, lines = 2))
         r.addView(mid, weight())
         if (!value.isNullOrEmpty()) r.addView(text(value, 14f, ACCENT, true).apply { gravity = Gravity.END })
         return r

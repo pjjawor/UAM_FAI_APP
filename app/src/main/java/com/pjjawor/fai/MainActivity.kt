@@ -73,6 +73,7 @@ class MainActivity : Activity() {
         data class Pe(val key: String) : Scr()
         data class Lo(val tab: Int) : Scr()
         data class Ln(val nr: String) : Scr()
+        object Off : Scr()
     }
     private val stack = ArrayList<Scr>()
     private val ys = ArrayList<Int>()
@@ -386,19 +387,20 @@ class MainActivity : Activity() {
         s.addView(ui.hint(when_ + if (Queue.size() > 0) " · zmian do wysłania: ${Queue.size()}" else ""))
         page.addView(s, ui.lp(6))
 
+        // Listy: na wierzchu tylko te używane na co dzień; rzadsze (zlikwidowane, spoza listy pracowników…) pod „Inne listy”
         page.addView(ui.header("Listy"))
         val grid = ui.card(6)
         val today = today()
-        val tiles = listOf(
+        val checked = Db.items.count { it["sprawdzono"] == today }
+        val tiles = listOfNotNull(
             Triple(Status.DISPOSE, "Do likwidacji", Db.items.count { it.status == Status.DISPOSE }),
             Triple(Status.DISPOSING, "W likwidacji (z nr wniosku)", Db.items.count { it.status == Status.DISPOSING }),
             Triple(Status.MOVE, "Do zmiany miejsca", Db.items.count { it.status == Status.MOVE }),
-            Triple(Status.DISPOSED, "Zlikwidowane", Db.items.count { it.status == Status.DISPOSED }),
-            Triple("@checked", "Sprawdzone dziś", Db.items.count { it["sprawdzono"] == today })
+            if (checked > 0) Triple("@checked", "Sprawdzone dziś", checked) else null
         )
         for ((i, t) in tiles.withIndex()) {
             if (i > 0) grid.addView(ui.divider())
-            grid.addView(ui.row("", t.second, null, t.third.toString(), { openStatus(t.first) }))
+            grid.addView(ui.row("", t.second, null, t.third.toString(), { openStatus(t.first) }, compact = true))
         }
         // rewersy: na wierzchu, ale poza trybami wyszukiwania
         grid.addView(ui.divider())
@@ -407,11 +409,16 @@ class MainActivity : Activity() {
         val overdue = st[Loan.State.OVERDUE] ?: 0
         val loanRow = ui.row("", "Rewersy", when {
             Db.script in 1..2 && Db.loans.isEmpty() -> "wymaga nowej wersji skryptu arkusza"
-            active == 0 -> "brak wypożyczonego sprzętu"
-            else -> "aktywne: $active" + (if (overdue > 0) " · po terminie: $overdue" else "") + ((st[Loan.State.SOON] ?: 0).let { if (it > 0) " · zwrot wkrótce: $it" else "" })
-        }, active.toString(), { openStatus("@loans") })
+            active == 0 -> null
+            overdue == 0 && (st[Loan.State.SOON] ?: 0) == 0 -> null
+            else -> listOfNotNull(if (overdue > 0) "po terminie: $overdue" else null, (st[Loan.State.SOON] ?: 0).let { if (it > 0) "zwrot wkrótce: $it" else null }).joinToString(" · ")
+        }, active.toString(), { openStatus("@loans") }, compact = true)
         if (overdue > 0) ((loanRow.getChildAt(0) as LinearLayout).getChildAt(1) as TextView).setTextColor(Ui.RED)
         grid.addView(loanRow)
+        grid.addView(ui.divider())
+        grid.addView(ui.row("", "Inne listy", null, "›", { pickList() }, compact = true).apply {
+            ((getChildAt(0) as LinearLayout).getChildAt(0) as TextView).setTextColor(Ui.DIM)
+        })
         page.addView(grid)
 
         val hist = Prefs.history(this).mapNotNull { Db.byNumer(it) }
@@ -429,13 +436,14 @@ class MainActivity : Activity() {
 
     private fun openStatus(st: String) {
         if (st == "@loans") { closeAll(); results = emptyList(); statusList = null; push(Scr.Lo(0)); return }
+        if (st == "@off") { closeAll(); results = emptyList(); statusList = null; push(Scr.Off); return }
         closeAll()
         statusList = st
         results = if (st == "@checked") Db.items.filter { it["sprawdzono"] == today() } else Db.byStatus(st)
         showList()
     }
 
-    private fun statusTitle(st: String) = when (st) { "@checked" -> "Sprawdzone dziś"; "@loans" -> "Rewersy"; else -> Status.label(st) }
+    private fun statusTitle(st: String) = when (st) { "@checked" -> "Sprawdzone dziś"; "@loans" -> "Rewersy"; "@off" -> "Spoza listy pracowników"; else -> Status.label(st) }
 
     /** Lista wyników (albo lista statusu) — przewijana, ze skalą. */
     private fun showList(codeInfo: CodeResult? = null, q: String = "") {
@@ -501,8 +509,8 @@ class MainActivity : Activity() {
     }
 
     private fun pickList() {
-        val opts = listOf(Status.DISPOSE, Status.DISPOSING, Status.MOVE, Status.DISPOSED, "@checked", "@loans")
-        val labels = opts.map { st -> statusTitle(st) + "  (" + (when (st) { "@checked" -> Db.items.count { it["sprawdzono"] == today() }; "@loans" -> Db.loans.count { !it.returned }; else -> Db.items.count { it.status == st } }) + ")" }
+        val opts = listOf(Status.DISPOSE, Status.DISPOSING, Status.MOVE, "@loans", "@checked", Status.DISPOSED, "@off")
+        val labels = opts.map { st -> statusTitle(st) + "  (" + (when (st) { "@checked" -> Db.items.count { it["sprawdzono"] == today() }; "@loans" -> Db.loans.count { !it.returned }; "@off" -> Db.offList().sumOf { it.items.size }; else -> Db.items.count { it.status == st } }) + ")" }
         AlertDialog.Builder(this).setTitle("Listy").setItems(labels.toTypedArray()) { _, i -> setQuery(""); openStatus(opts[i]) }.show()
     }
 
@@ -539,6 +547,7 @@ class MainActivity : Activity() {
             is Scr.Pe -> showPerson(s.key, keepScroll)
             is Scr.Lo -> showLoans(s.tab, keepScroll)
             is Scr.Ln -> showLoan(s.nr, keepScroll)
+            is Scr.Off -> showOff(keepScroll)
             // pod spodem: lista statusu, wyniki wyszukiwania (liczone od nowa — z kartami osób w trybie „Osoba”) albo ekran główny
             null -> if (statusList != null) showList() else if (search.text.isNotBlank()) runLive() else if (results.isNotEmpty()) showList() else showHome()
         }
@@ -804,7 +813,8 @@ class MainActivity : Activity() {
             p?.get("pokoj")?.ifBlank { null }?.let { "pok. $it" },
             p?.let { listOf(it["dyzur1"], it["dyzurWydz"]).firstOrNull { d -> d.isNotBlank() } }?.let { "dyżur: $it" },
             "sprzęt: ${pr.own.count { it.status != Status.DISPOSED }}",
-            pr.loans.count { !it.returned }.let { if (it > 0) "rewersy: $it" else null }
+            pr.loans.count { !it.returned }.let { if (it > 0) "rewersy: $it" else null },
+            if (Db.offReason(p) != null) "spoza listy pracowników" else null
         )
         c.addView(ui.text(parts.joinToString("  ·  "), 13f, Ui.DIM, lines = 2).apply { setPadding(ui.dp(30), ui.dp(2), 0, 0) })
         return c
@@ -840,11 +850,11 @@ class MainActivity : Activity() {
         val role = listOfNotNull(p?.stanowisko?.ifBlank { null }, p?.get("zaklad")?.ifBlank { null }).joinToString(" · ")
         if (role.isNotBlank()) head.addView(ui.text(role, 14f, Ui.DIM).apply { setPadding(0, ui.dp(4), 0, 0) })
         val badges = ui.hbox().apply { setPadding(0, ui.dp(8), 0, 0) }
-        if (p != null && !p.active) badges.addView(ui.badge(p["status"], Color.parseColor("#E6E8EC"), Ui.DIM))
         if (p != null && p.wykaz.isNotBlank() && !Text.norm(p.wykaz).equals(Text.norm(p.nazwa))) badges.addView(ui.badge("w wykazie: ${p.wykaz}", Ui.CARD2, Ui.FG))
         if (badges.childCount > 0) { for (i in 1 until badges.childCount) (badges.getChildAt(i).layoutParams as? LinearLayout.LayoutParams)?.leftMargin = ui.dp(6); head.addView(badges) }
-        if (p == null) head.addView(ui.hint(if (Db.persons.isEmpty()) "Dane kontaktowe pojawią się po aktualizacji skryptu arkusza (nowa wersja wdrożenia)." else "Brak w bazie Pracownicy — dane tylko z wykazu środków. Połączysz ją w arkuszu: Pracownicy → „Nazwa w wykazie środków”."))
+        if (p == null && Db.persons.isEmpty()) head.addView(ui.hint("Dane kontaktowe pojawią się po aktualizacji skryptu arkusza (nowa wersja wdrożenia)."))
         page.addView(head, ui.lp(6))
+        offWarning(pr)?.let { page.addView(it, ui.lp(6)) }
 
         if (p != null) {
             val rows = listOf(
@@ -912,6 +922,54 @@ class MainActivity : Activity() {
         if (pr.loans.isEmpty()) lc.addView(ui.hint("Brak rewersów.").apply { setPadding(ui.dp(8), ui.dp(8), 0, ui.dp(4)) })
         lc.addView(ui.link("+ Wystaw rewers tej osobie") { newLoan(null, p?.nazwa ?: pr.name) }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL })
         page.addView(lc)
+        if (keepScroll) scroll.post { scroll.scrollTo(0, y) } else scroll.post { scroll.scrollTo(0, 0) }
+    }
+
+    /** Ostrzeżenie w profilu: osoby nie ma na liście pracowników (zniknęła z listy, nieaktywna albo nazwisko niepołączone). */
+    private fun offWarning(pr: Profile): View? {
+        val reason = Db.offReason(pr.person) ?: return null
+        val held = pr.own.count { it.status != Status.DISPOSED }
+        val lent = pr.loans.count { !it.returned }
+        val c = ui.card(12).apply { background = ui.rounded(Color.parseColor("#FFF4E5"), 16) }
+        c.addView(ui.text("⚠ Spoza listy pracowników", 15f, Ui.ORANGE, true))
+        c.addView(ui.hint(when (reason) {
+            OFF_UNLINKED -> "Tego nazwiska z wykazu nie połączono z nikim z listy pracowników. Jeśli to pracownik zapisany inaczej, połącz go w arkuszu: Pracownicy → „Nazwa w wykazie środków”."
+            "brak na liście" -> "Tej osoby nie ma na ostatnio importowanej liście pracowników."
+            else -> "W arkuszu oznaczona jako „$reason”."
+        }, Ui.FG))
+        if (held + lent > 0) c.addView(ui.hint(listOfNotNull(
+            if (held > 0) "Ma na stanie: ${Db.summary(pr.own.filter { it.status != Status.DISPOSED })}" else null,
+            if (lent > 0) "aktywne rewersy: $lent" else null
+        ).joinToString(" · ") + ". Sprawdź, czy sprzęt trzeba odebrać albo przekazać.", Ui.FG))
+        return c
+    }
+
+    // ---------- spoza listy pracowników ----------
+
+    private fun showOff(keepScroll: Boolean) {
+        val y = scroll.scrollY
+        showPage("Spoza listy pracowników", back = true)
+        val all = Db.offList()
+        if (Db.persons.isEmpty()) {
+            page.addView(ui.hint("Lista pojawi się po pobraniu bazy z zakładką Pracownicy (skrypt arkusza w wersji 3 lub nowszej)."))
+        } else if (all.isEmpty()) {
+            page.addView(ui.text("Pusto", 16f, Ui.FG, true).apply { setPadding(ui.dp(4), ui.dp(12), 0, 0) })
+            page.addView(ui.hint("Cały sprzęt i rewersy są u osób z listy pracowników."))
+        } else {
+            page.addView(ui.hint("Sprzęt na stanie i aktywne rewersy osób, których nie ma na liście pracowników: zniknęły z importowanej listy, są oznaczone jako nieaktywne albo ich nazwiska z wykazu nie połączono z listą („nie powiązano”). " +
+                "Razem: ${all.size} os., ${Db.summary(all.flatMap { it.items })}.").apply { setPadding(ui.dp(4), 0, ui.dp(4), ui.dp(4)) })
+            for (o in all) {
+                val c = ui.card(6)
+                c.addView(ui.row("", o.name, null, "›", { push(Scr.Pe(o.key)) }, compact = true).apply {
+                    ((getChildAt(0) as LinearLayout).getChildAt(0) as TextView).apply { setTextColor(Ui.ACCENT); typeface = android.graphics.Typeface.DEFAULT_BOLD }
+                    addView(ui.badge(o.reason, Color.parseColor("#FFF1E0"), Ui.ORANGE), 1)
+                })
+                for (it in o.items.take(10)) { c.addView(ui.divider()); c.addView(itemRow(it)) }
+                if (o.items.size > 10) c.addView(ui.link("…i ${o.items.size - 10} innych — profil ›") { push(Scr.Pe(o.key)) }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL })
+                for (l in o.loans) { c.addView(ui.divider()); c.addView(loanRow(l, showPerson = false)) }
+                page.addView(c, ui.lp(6))
+            }
+        }
         if (keepScroll) scroll.post { scroll.scrollTo(0, y) } else scroll.post { scroll.scrollTo(0, 0) }
     }
 
