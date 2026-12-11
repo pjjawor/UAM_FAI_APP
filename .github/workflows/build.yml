@@ -2,8 +2,7 @@ name: Build APK
 
 on:
   push:
-    branches: [main]
-  pull_request:          # build i testy przed scaleniem (bez publikowania wydania)
+    branches: ['**']     # każda gałąź: build i testy; wydanie „latest” publikuje tylko main
   workflow_dispatch:
 
 permissions:
