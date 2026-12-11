@@ -24,6 +24,8 @@ class SettingsActivity : Activity() {
         build()
     }
 
+    override fun onResume() { super.onResume(); Updater.resume(this) }
+
     private fun build() {
         val root = ui.vbox().apply { setPadding(ui.dp(12), ui.dp(8), ui.dp(16), ui.dp(32)) }
         val bar = ui.hbox()
@@ -89,7 +91,16 @@ class SettingsActivity : Activity() {
             Sync.flushAsync(this); Toaster.show(this, "Wysyłam…")
         }))
         body.addView(d)
-        body.addView(ui.hint("UAM FAI · wersja ${getString(R.string.build_sha)} · dane: arkusz Google właściciela, kopia w pamięci telefonu.").apply { setPadding(ui.dp(4), ui.dp(18), 0, 0) })
+
+        body.addView(ui.header("Aplikacja"))
+        val a = ui.card(6)
+        a.addView(ui.row("", "Sprawdź aktualizacje", "Zainstalowana wersja ${Updater.currentName(this)} (${getString(R.string.build_sha)})", null, {
+            Toaster.show(this, "Sprawdzam…")
+            Updater.check(this, manual = true) { msg -> if (msg != null) Toaster.show(this, msg) }
+        }))
+        a.addView(ui.hint("Nowe wersje aplikacja sprawdza sama przy starcie (co kilka godzin) i proponuje instalację.").apply { setPadding(ui.dp(12), 0, ui.dp(12), ui.dp(8)) })
+        body.addView(a)
+        body.addView(ui.hint("UAM FAI · wersja ${Updater.currentName(this)} · ${getString(R.string.build_sha)} · dane: arkusz Google właściciela, kopia w pamięci telefonu.").apply { setPadding(ui.dp(4), ui.dp(18), 0, 0) })
 
         setContentView(ScrollView(this).apply { setBackgroundColor(Ui.BG); addView(root) })
     }

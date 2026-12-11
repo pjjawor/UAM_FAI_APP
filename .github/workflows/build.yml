@@ -3,6 +3,7 @@ name: Build APK
 on:
   push:
     branches: [main]
+  pull_request:          # build i testy przed scaleniem (bez publikowania wydania)
   workflow_dispatch:
 
 permissions:
@@ -49,10 +50,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp app/build/outputs/apk/debug/app-debug.apk UAM_FAI.apk
-          NOTE="Automatyczny build z gałęzi main (${GITHUB_SHA::7})."
+          # version.json: po nim aplikacja wykrywa aktualizację (Updater.kt). versionCode = numer przebiegu (jak w build.gradle.kts).
+          jq -n --argjson code "$GITHUB_RUN_NUMBER" --arg name "1.$GITHUB_RUN_NUMBER" --arg sha "${GITHUB_SHA::7}" \
+            --arg notes "$(git log -1 --format=%s)" --argjson size "$(stat -c %s UAM_FAI.apk)" \
+            --arg sha256 "$(sha256sum UAM_FAI.apk | cut -d' ' -f1)" \
+            '{versionCode:$code, versionName:$name, sha:$sha, notes:$notes, size:$size, sha256:$sha256}' > version.json
+          cat version.json
+          NOTE="Automatyczny build z gałęzi main (${GITHUB_SHA::7}), wersja 1.$GITHUB_RUN_NUMBER."
           if [ "$HAS_KEY" != "true" ]; then NOTE="$NOTE Uwaga: bez stałego klucza podpisu — przed instalacją nowszej wersji trzeba odinstalować poprzednią."; fi
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest UAM_FAI.apk --title "UAM FAI — inwentaryzacja (najnowszy build)" --notes "$NOTE" --target "$GITHUB_SHA"
+          gh release create latest UAM_FAI.apk version.json --title "UAM FAI — inwentaryzacja (najnowszy build)" --notes "$NOTE" --target "$GITHUB_SHA"
 
       - name: Tests and screen previews (Robolectric)
         continue-on-error: true

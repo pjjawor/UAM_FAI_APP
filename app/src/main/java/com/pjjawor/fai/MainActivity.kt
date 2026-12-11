@@ -102,6 +102,9 @@ class MainActivity : Activity() {
         updateSync()
         if (Prefs.configured(this) && !Sync.busy && System.currentTimeMillis() - lastRefresh > 60_000) { lastRefresh = System.currentTimeMillis(); Sync.refresh(this) }
         if (stack.isEmpty() && results.isEmpty() && statusList == null && search.text.isEmpty()) showHome()
+        Updater.resume(this)
+        Updater.check(this)   // przy starcie i potem co najwyżej raz na 6 h
+
     }
     private var lastRefresh = System.currentTimeMillis()
 

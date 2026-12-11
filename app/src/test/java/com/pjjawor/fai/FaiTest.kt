@@ -73,7 +73,35 @@ class FaiTest {
     @Before fun setUp() {
         Queue.clearForTest()
         Sync.transport = null
+        Updater.transport = { "{}" }   // bez sieci: brak informacji o wersji = brak okna aktualizacji
         Db.applySnapshot(snapshot(), null)
+    }
+
+    // ---------- aktualizacje ----------
+
+    @Test fun updateInfoParsing() {
+        val i = Updater.parse("""{"versionCode":42,"versionName":"1.42","sha":"abc1234","notes":"Poprawki","size":5242880,"sha256":"ABCDEF"}""")!!
+        assertEquals(42L, i.code); assertEquals("1.42", i.name); assertEquals("abcdef", i.sha256); assertEquals(5242880L, i.size)
+        assertEquals(null, Updater.parse("{}"))
+        assertEquals(null, Updater.parse("<html>"))
+    }
+
+    @Test fun newerVersionShowsUpdatePrompt() {
+        Updater.transport = { url ->
+            assertTrue(url, url.endsWith("/releases/download/latest/version.json"))
+            """{"versionCode":2000000000,"versionName":"1.999","notes":"Nowa funkcja","size":1048576,"sha256":""}"""
+        }
+        val act = Robolectric.buildActivity(SettingsActivity::class.java).setup().get()
+        var answer: String? = "brak"
+        Updater.check(act, manual = true) { answer = it }
+        val main = Shadows.shadowOf(android.os.Looper.getMainLooper())
+        repeat(100) { if (answer == "brak") { Thread.sleep(20); main.idle() } }
+        assertEquals(null, answer)
+        val dlg = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
+        assertNotNull(dlg)
+        val msg = Shadows.shadowOf(dlg).message.toString()
+        assertTrue(msg, msg.contains("1.999") && msg.contains("Nowa funkcja"))
+        dlg.dismiss()
     }
 
     // ---------- baza i wyszukiwanie ----------

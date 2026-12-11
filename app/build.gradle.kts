@@ -11,8 +11,10 @@ android {
         applicationId = "com.pjjawor.fai"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1"
+        // Numer przebiegu CI rośnie z każdym buildem — po nim aplikacja poznaje, że jest aktualizacja (Updater.kt, version.json).
+        val run = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+        versionCode = run ?: 1
+        versionName = if (run != null) "1.$run" else "dev"
         resValue("string", "build_sha", System.getenv("GITHUB_SHA")?.take(7) ?: "dev")
     }
 

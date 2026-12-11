@@ -18,8 +18,12 @@ Dane są w prywatnym arkuszu Google właściciela; aplikacja łączy się z nim 
   Każde nazwisko w aplikacji prowadzi do tego samego profilu, każdy numer do tej samej karty przedmiotu.
 - **Rewersy**: lista (aktywne / po terminie / zwrócone), karta rewersu z PDF, oznaczanie zwrotu,
   wystawianie nowego rewersu z karty przedmiotu, profilu osoby albo listy (numer i PDF nadaje arkusz).
+- **Aktualizacje z aplikacji**: przy starcie (co najwyżej raz na 6 h) aplikacja sprawdza wydanie „latest”;
+  gdy jest nowsza wersja, pokazuje komunikat, pobiera APK (z kontrolą SHA-256) i otwiera instalator Androida.
+  Za pierwszym razem Android prosi o zgodę „Zezwalaj z tego źródła”. Ręcznie: Ustawienia → Sprawdź aktualizacje.
 - Działa bez sieci: baza w pamięci telefonu, zmiany w kolejce wysyłane, gdy jest internet (każda dokładnie raz).
 
 ## Budowanie
-GitHub Actions buduje APK przy każdym wypchnięciu na `main` i publikuje go jako wydanie „latest”.
+GitHub Actions buduje APK przy każdym wypchnięciu na `main` i publikuje go jako wydanie „latest”
+razem z `version.json` (versionCode = numer przebiegu CI, rozmiar i SHA-256 APK) — z niego aplikacja wie o aktualizacji.
 Stały klucz podpisu: sekret repozytorium `DEBUG_KEYSTORE_B64` (base64 pliku keystore).
