@@ -258,6 +258,54 @@ class FaiTest {
         assertTrue(Sync.rejected.any { it.contains("NIE-MA") })
     }
 
+    // ---------- zdjęcia ----------
+    @Test fun photoIsSmallReadableWebpAndUploadsOnce() {
+        val app = RuntimeEnvironment.getApplication()
+        Prefs.set(app, "url", "https://script.google.com/macros/s/TEST/exec"); Prefs.set(app, "key", "K")
+        Photos.pending(app).forEach { Photos.remove(app, it.id) }
+        // „zdjęcie z aparatu”: 4000×3000 JPEG z drobnym tekstem i szumem
+        val src = Bitmap.createBitmap(4000, 3000, Bitmap.Config.ARGB_8888)
+        val c = Canvas(src)
+        val rnd = java.util.Random(1)
+        val p = android.graphics.Paint().apply { isAntiAlias = true }
+        for (i in 0 until 4000) { p.color = 0xFF000000.toInt() or rnd.nextInt(0xFFFFFF); c.drawCircle(rnd.nextFloat() * 4000, rnd.nextFloat() * 3000, 6 + rnd.nextFloat() * 40, p) }
+        p.color = android.graphics.Color.BLACK; p.textSize = 90f
+        c.drawText("PN/0201449  S/N 5CG1234XYZ", 200f, 1500f, p)
+        val jpg = File(app.cacheDir, "test_aparat.jpg")
+        FileOutputStream(jpg).use { src.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        val size = Photos.add(app, "PN/0201449", android.net.Uri.fromFile(jpg))
+        assertTrue("rozmiar $size (jpg ${jpg.length()})", size in 1..(400 * 1024) && size < jpg.length() / 3)
+        val pend = Photos.pendingFor(app, "PN/0201449")
+        assertEquals(1, pend.size)
+        val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(pend[0].file.path, o)
+        assertEquals(1600, maxOf(o.outWidth, o.outHeight))
+        assertEquals("image/webp", o.outMimeType)
+        // stary skrypt (v3) nie zna zdjęć → zdjęcie czeka w telefonie
+        Db.applySnapshot(snapshot().put("script", 3), null)
+        val sent = ArrayList<JSONObject>()
+        Sync.transport = { _, body ->
+            val op = JSONObject(body!!).getJSONArray("ops").getJSONObject(0); sent += op
+            val r = JSONArray(listOf("PN/0201449", "DRUKR-000101", "Drukarka laserowa XL-100", "Kowalska Anna", "00000-0000000000", "2008-06-30", 1583.01, 1, "sala 94", Status.DISPOSE, "", "", "", "", "", "", "", "", "", "https://drive.google.com/drive/folders/X", 1))
+            JSONObject().put("ok", true).put("version", 9).put("results", JSONArray().put(JSONObject().put("id", op.getString("id")).put("ok", true)
+                .put("foto", JSONObject().put("plik", "PN-0201449_Drukarka_2026-12-11_01.webp").put("n", 1)).put("row", r))).toString()
+        }
+        Sync.flushPhotos(app)
+        assertEquals(0, sent.size); assertEquals(1, Photos.pending(app).size)
+        // skrypt v4: wysyłka, link do folderu w bazie, kolejka pusta
+        Db.applySnapshot(snapshot().put("script", 4).put("columns", JSONArray(cols + listOf("serial", "zdjecia", "zdjeciaN"))), null)
+        Sync.flushPhotos(app)
+        assertEquals(1, sent.size)
+        val foto = sent[0].getJSONObject("foto")
+        assertEquals("PN/0201449", foto.getString("numer")); assertEquals("image/webp", foto.getString("mime"))
+        assertEquals(size.toInt(), android.util.Base64.decode(foto.getString("data"), 0).size)
+        assertEquals(0, Photos.pending(app).size)
+        assertEquals("https://drive.google.com/drive/folders/X", Db.byNumer("PN/0201449")!!["zdjecia"])
+        assertEquals("1", Db.byNumer("PN/0201449")!!["zdjeciaN"])
+        Sync.flushPhotos(app)
+        assertEquals("nic nie wysyła drugi raz", 1, sent.size)
+    }
+
     // ---------- ekrany ----------
 
     private fun save(root: View, name: String, h: Int = 2340) {
@@ -301,6 +349,7 @@ class FaiTest {
         val card = texts(root)
         assertTrue("karta: $card", card.contains("Drukarka laserowa XL-100") && card.contains("Dane z wykazu") && card.any { it.contains("Kowalska Anna") })
         assertTrue(card.contains("Do likwidacji"))
+        assertTrue("sekcja zdjęć: $card", card.contains("Zdjęcia") && card.contains("📷 Zrób zdjęcie") && card.contains("Z galerii"))
         save(root, "fai_item.png", 4200)
 
         // tryb Nazwa: lista wyników

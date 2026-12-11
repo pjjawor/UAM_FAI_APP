@@ -2,6 +2,7 @@ package com.pjjawor.fai
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -9,6 +10,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
@@ -33,6 +35,7 @@ import android.widget.TextView
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -107,6 +110,8 @@ class MainActivity : Activity() {
 
     }
     private var lastRefresh = System.currentTimeMillis()
+    private val REQ_CAMERA = 41
+    private val REQ_PICK = 42
 
     override fun onPause() { super.onPause(); Sync.unlisten(syncListener) }
 
@@ -640,6 +645,7 @@ class MainActivity : Activity() {
         page.addView(sc)
 
         loansSection(it)
+        photosSection(it)
 
         // notatki
         page.addView(ui.header("Notatki"))
@@ -1018,6 +1024,86 @@ class MainActivity : Activity() {
         page.addView(c)
     }
 
+    // ---------- zdjęcia przedmiotu ----------
+
+    /** Sekcja „Zdjęcia” na karcie przedmiotu: ile jest na Dysku, co czeka w telefonie, aparat / galeria, folder na Dysku. */
+    private fun photosSection(it: Item) {
+        page.addView(ui.header("Zdjęcia"))
+        val c = ui.card()
+        val n = it["zdjeciaN"].toDoubleOrNull()?.toInt() ?: 0
+        val pend = Photos.pendingFor(this, it.numer)
+        val info = StringBuilder()
+        info.append(if (n > 0) "Na Dysku: $n ${Db.plural(n, "zdjęcie", "zdjęcia", "zdjęć")}." else if (pend.isEmpty()) "Brak zdjęć." else "")
+        if (pend.isNotEmpty()) info.append((if (info.isNotEmpty()) " " else "") + "⏳ ${pend.size} czeka na wysłanie (${Photos.kb(pend.sumOf { p -> p.size })}).")
+        if (n == 0 && pend.isEmpty()) info.append(" Zdjęcie trafi na Dysk do folderu tego przedmiotu, jako mały plik WebP (ok. 100–250 KB).")
+        c.addView(ui.hint(info.toString()))
+        if (pend.isNotEmpty()) {
+            val strip = ui.hbox()
+            for (p in pend.takeLast(6)) strip.addView(android.widget.ImageView(this).apply {
+                scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+                try { setImageBitmap(android.graphics.BitmapFactory.decodeFile(p.file.path, android.graphics.BitmapFactory.Options().apply { inSampleSize = 8 })) } catch (_: Throwable) {}
+                background = ui.rounded(Ui.CARD2, 8)
+            }, LinearLayout.LayoutParams(ui.dp(64), ui.dp(64)).apply { rightMargin = ui.dp(6) })
+            c.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(strip) }, ui.lp(8))
+        }
+        val row = ui.hbox()
+        row.addView(ui.button("📷 Zrób zdjęcie", primary = true) { takePhoto(it.numer) }, ui.weight())
+        row.addView(ui.button("Z galerii") { pickPhotos(it.numer) }, ui.weight(1f, 8))
+        c.addView(row, ui.lp(10))
+        if (it["zdjecia"].startsWith("http")) c.addView(ui.link("Otwórz folder zdjęć na Dysku") {
+            launch(Intent(Intent.ACTION_VIEW, Uri.parse(it["zdjecia"])))
+        }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL })
+        page.addView(c)
+    }
+
+    private fun takePhoto(numer: String) {
+        val dir = File(cacheDir, "foto").apply { mkdirs() }
+        dir.listFiles()?.forEach { f -> if (System.currentTimeMillis() - f.lastModified() > 86_400_000L) f.delete() }
+        val f = File(dir, "aparat_${System.currentTimeMillis()}.jpg")
+        Prefs.set(this, "fotoCam", numer + "\n" + f.absolutePath)
+        val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.updates", f)
+        val i = Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, uri)
+            .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        i.clipData = android.content.ClipData.newRawUri("foto", uri)
+        try { startActivityForResult(i, REQ_CAMERA) } catch (_: ActivityNotFoundException) { Toaster.show(this, "Brak aplikacji aparatu") }
+    }
+
+    private fun pickPhotos(numer: String) {
+        Prefs.set(this, "fotoPick", numer)
+        val i = Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        try { startActivityForResult(Intent.createChooser(i, "Wybierz zdjęcia przedmiotu"), REQ_PICK) } catch (_: ActivityNotFoundException) { Toaster.show(this, "Brak galerii") }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val prefs = getSharedPreferences("fai", MODE_PRIVATE)
+        when (requestCode) {
+            REQ_CAMERA -> {
+                val (numer, path) = prefs.getString("fotoCam", "").orEmpty().split('\n').let { p -> (p.getOrNull(0).orEmpty()) to p.getOrNull(1).orEmpty() }
+                val f = File(path)
+                if (resultCode != RESULT_OK || numer.isBlank() || !f.exists() || f.length() == 0L) { f.delete(); return }
+                savePhotos(numer, listOf(Uri.fromFile(f))) { f.delete() }
+            }
+            REQ_PICK -> {
+                val numer = prefs.getString("fotoPick", "").orEmpty()
+                if (resultCode != RESULT_OK || data == null || numer.isBlank()) return
+                val uris = ArrayList<Uri>()
+                data.clipData?.let { cd -> for (k in 0 until cd.itemCount) cd.getItemAt(k).uri?.let { u -> uris += u } }
+                if (uris.isEmpty()) data.data?.let { u -> uris += u }
+                if (uris.isNotEmpty()) savePhotos(numer, uris.take(20))
+            }
+        }
+    }
+
+    private fun savePhotos(numer: String, uris: List<Uri>, cleanup: () -> Unit = {}) {
+        Toaster.show(this, if (uris.size == 1) "Zapisuję zdjęcie…" else "Zapisuję ${uris.size} zdjęć…")
+        Sync.addPhotos(this, numer, uris, cleanup) { msg ->
+            Toaster.show(this, msg + if (Prefs.configured(this)) "" else " — wyślę po ustawieniu połączenia z arkuszem")
+            updateSync()
+            if (stack.lastOrNull() == Scr.It(numer)) render(keepScroll = true)
+        }
+    }
+
     /**
      * Formularz nowego rewersu: sprzęt (numer / skan), wypożyczający (z listy Pracownicy), uzasadnienie, okres, mój podpis.
      * Numer, PDF i wpis w rejestrze robi arkusz — potrzebne połączenie.
@@ -1148,7 +1234,7 @@ class MainActivity : Activity() {
     }
 
     private fun updateSync() {
-        val n = Queue.size()
+        val n = Queue.size() + Photos.pending(this).size
         syncView.text = when {
             Sync.busy -> "⟳"
             !Prefs.configured(this) -> "⚠"

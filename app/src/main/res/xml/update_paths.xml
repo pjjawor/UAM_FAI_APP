@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="update" path="update/" />
+    <!-- zdjęcie z aparatu (zanim aplikacja je skompresuje) -->
+    <cache-path name="foto" path="foto/" />
 </paths>

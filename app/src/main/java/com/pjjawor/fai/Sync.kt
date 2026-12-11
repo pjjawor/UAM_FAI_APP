@@ -118,7 +118,48 @@ object Sync {
     fun flushAsync(ctx: Context) {
         if (!Prefs.configured(ctx)) return
         val app = ctx.applicationContext
-        exec.execute { try { flush(app) } catch (_: Throwable) {}; changed() }
+        exec.execute { try { flush(app); flushPhotos(app) } catch (_: Throwable) {}; changed() }
+    }
+
+    /**
+     * Nowe zdjęcia przedmiotu (z aparatu albo galerii): kompresja w tle, kolejka w telefonie, wysyłka do arkusza.
+     * [done] na wątku głównym: komunikat dla użytkownika.
+     */
+    fun addPhotos(ctx: Context, numer: String, uris: List<android.net.Uri>, cleanup: () -> Unit = {}, done: (String) -> Unit) {
+        val app = ctx.applicationContext
+        exec.execute {
+            var n = 0; var total = 0L; var err: String? = null
+            for (u in uris) try { total += Photos.add(app, numer, u); n++ } catch (t: Throwable) { err = t.message ?: t.javaClass.simpleName }
+            try { cleanup() } catch (_: Throwable) {}
+            val msg = when {
+                n == 0 -> "Nie zapisano zdjęcia: ${err ?: "brak pliku"}"
+                n == 1 -> "Zdjęcie zapisane (${Photos.kb(total)})"
+                else -> "Zapisano $n zdjęć (razem ${Photos.kb(total)})"
+            } + if (n > 0 && err != null) " — część się nie udała: $err" else ""
+            main.post { done(msg) }
+            changed()
+            if (n > 0 && Prefs.configured(app)) { try { flushPhotos(app) } catch (_: Throwable) {}; changed() }
+        }
+    }
+
+    /**
+     * Wysyła zdjęcia z kolejki — po jednym na żądanie (każde ma kilkaset KB). Tylko do skryptu w wersji ≥ 4
+     * (starszy nie zna zdjęć — zdjęcie czeka w telefonie). Wysłane albo odrzucone znika z telefonu.
+     */
+    @Synchronized fun flushPhotos(ctx: Context) {
+        if (Db.script in 1..3) return
+        for (p in Photos.pending(ctx)) {
+            val body = JSONObject().put("key", Prefs.key(ctx)).put("ops", JSONArray().put(Photos.op(p, Prefs.device(ctx))))
+            val res = JSONObject(post(ctx, body.toString()))
+            if (!res.optBoolean("ok")) throw IllegalStateException(res.optString("error", "błąd skryptu"))
+            val r = res.optJSONArray("results")?.optJSONObject(0) ?: throw IllegalStateException("Arkusz nie odpowiedział na zdjęcie")
+            if (r.optBoolean("ok")) {
+                if (r.optJSONObject("foto") == null && !r.optBoolean("dup")) return   // skrypt bez obsługi zdjęć — zostaw w kolejce
+                r.optJSONArray("row")?.let { Db.applyServerRow(it) }
+            } else synchronized(rejected) { rejected += p.numer + ": zdjęcie — " + r.optString("error") }
+            Photos.remove(ctx, p.id)
+            changed()
+        }
     }
 
     /** Pełna synchronizacja: najpierw wysyłka, potem pobranie bazy (gdy nowsza albo [force]). */
@@ -138,6 +179,7 @@ object Sync {
                     if (!snap.optBoolean("ok")) throw IllegalStateException(snap.optString("error", "błąd skryptu"))
                     Db.applySnapshot(snap, app)
                 }
+                flushPhotos(app)
             } catch (t: Throwable) {
                 err = friendly(t)
             }
