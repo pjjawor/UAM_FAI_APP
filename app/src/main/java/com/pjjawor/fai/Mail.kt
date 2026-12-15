@@ -3,7 +3,7 @@ package com.pjjawor.fai
 /**
  * Prosty generator maila: prośba do osoby, która ma sprzęt na stanie, o złożenie („wyklikanie”) w AMURAP
  * wniosku o likwidację środków trwałych oznaczonych „do likwidacji”. Ten sam tekst tworzy skrypt arkusza
- * (menu FAI → „Mail: prośba o wniosek likwidacji (AMURAP)”), więc zmiany wprowadzaj w obu miejscach.
+ * (menu FAI → „Mail: prośba o wniosek likwidacji (AMURAP)”). Szablon (temat, treść) można zmienić w arkuszu: zakładka Ustawienia.
  */
 object Mail {
     class Draft(val to: String, val subject: String, val body: String)
@@ -21,25 +21,39 @@ object Mail {
     fun line(it: Item) = "• " + it.numer + " — " + it.nazwa.ifBlank { "(bez nazwy)" } +
         (if (it.stary.isNotBlank()) " (stary nr: ${it.stary})" else "")
 
-    /** @param ja podpis (imię i nazwisko) albo pusty. */
-    fun likwidacja(items: List<Item>, to: String, ja: String): Draft {
+    /** Domyślny szablon — taki sam jak w skrypcie arkusza (MAIL_TEMAT_ / MAIL_TRESC_). Własny ustawiasz w arkuszu: Ustawienia → „Mail o wniosek likwidacji”. */
+    const val TEMAT = "Prośba o wniosek o likwidację w AMURAP — {krotko}"
+    const val TRESC = "Dzień dobry,\n\nuprzejmie proszę o wyklikanie w systemie AMURAP wniosku o likwidację {przedmioty}:\n\n{lista}\n\n" +
+        "Sprzęt został zakwalifikowany do likwidacji. Po złożeniu wniosku proszę o przesłanie mi jego numeru — przygotuję opinię techniczną.\n\nZ poważaniem,\n{podpis}"
+
+    /** Pola szablonu: {lista}, {numery}, {ile}, {przedmioty}, {krotko}, {osoba}, {podpis}. */
+    fun pola(items: List<Item>, ja: String, osoba: String): Map<String, String> {
         val one = items.size == 1
-        val subject = "Prośba o wniosek o likwidację w AMURAP — " + (if (one) items[0].numer else srodki(items.size))
-        val body = buildString {
-            append("Dzień dobry,\n\n")
-            append("uprzejmie proszę o wyklikanie w systemie AMURAP wniosku o likwidację ")
-            append(if (one) "środka trwałego:" else "następujących środków trwałych:")
-            append("\n\n")
-            items.forEach { append(line(it)).append('\n') }
-            append("\n")
-            append(if (one) "Sprzęt został zakwalifikowany do likwidacji. " else "Sprzęt ten został zakwalifikowany do likwidacji. ")
-            append("Po złożeniu wniosku proszę o przesłanie mi jego numeru — przygotuję opinię techniczną.\n\n")
-            append("Z poważaniem")
-            if (ja.isNotBlank()) append(",\n").append(ja) else append(",")
-            append('\n')
-        }
+        return mapOf(
+            "lista" to items.joinToString("\n") { line(it) },
+            "numery" to items.joinToString(", ") { it.numer },
+            "ile" to srodki(items.size),
+            "przedmioty" to if (one) "środka trwałego" else "następujących środków trwałych",
+            "krotko" to if (one) items[0].numer else srodki(items.size),
+            "osoba" to osoba,
+            "podpis" to ja
+        )
+    }
+
+    /** Wstawia pola w szablon; nieznane {pole} zostaje bez zmian. */
+    fun fill(tpl: String, pola: Map<String, String>): String =
+        Regex("\\{(\\w+)\\}").replace(tpl.replace("\r\n", "\n")) { m -> pola[m.groupValues[1]] ?: m.value }
+
+    /** @param ja podpis (imię i nazwisko) albo pusty; temat/tresc z Ustawień arkusza (puste = domyślne). */
+    fun likwidacja(items: List<Item>, to: String, ja: String, osoba: String = "", temat: String = Db.mailTemat, tresc: String = Db.mailTresc): Draft {
+        val p = pola(items, ja, osoba)
+        val subject = fill(temat.ifBlank { TEMAT }, p).trim()
+        val body = fill(tresc.ifBlank { TRESC }, p).trimEnd() + "\n"
         return Draft(to.trim(), subject, body)
     }
+
+    /** Imię i nazwisko osoby z wykazu (z bazy Pracownicy), inaczej nazwisko z wykazu. */
+    fun nameOf(osoba: String): String = Db.personFor(osoba)?.imieNazwisko?.ifBlank { null } ?: osoba
 
     /** Podpis: „Imię Nazwisko” z bazy Pracownicy, gdy „Ja” z Ustawień arkusza da się do kogoś dopasować. */
     fun signature(): String = Db.ja.trim().let { j -> if (j.isBlank()) "" else Db.personFor(j)?.imieNazwisko?.ifBlank { null } ?: j }

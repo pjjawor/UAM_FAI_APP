@@ -110,6 +110,11 @@ object Db {
     /** „Ja” z Ustawień arkusza (do podpowiedzi przy własnym podpisie). */
     var ja = ""
         private set
+    /** Szablon maila o wniosek likwidacji z Ustawień arkusza (od wersji 5 skryptu; puste = domyślny). */
+    var mailTemat = ""
+        private set
+    var mailTresc = ""
+        private set
     /** Wersja skryptu arkusza (3+ = pracownicy, rewersy). */
     var script = 0
         private set
@@ -155,6 +160,8 @@ object Db {
         script = o.optInt("script", 0)
         rewersMax = o.optInt("rewersMax", 6)
         ja = o.optString("ja", "")
+        mailTemat = o.optString("mailTemat", "")
+        mailTresc = o.optString("mailTresc", "")
         setPersons(table(o, "pracCols", "pracownicy").map { Person(it) })
         loans = table(o, "rewersyCols", "rewersy").filter { it["nr"].orEmpty().isNotBlank() }.map { Loan(HashMap(it)) }
         places = (o.optJSONArray("places")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList()).let { (it + list.map { x -> x.miejsce }).filter { s -> s.isNotBlank() }.distinct().sortedBy { s -> Text.norm(s) } }
