@@ -724,6 +724,7 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = ui.dp(8) })
             c.addView(row, ui.lp(4))
             c.addView(ui.hint("Wpisanie numeru wniosku oznacza, że likwidacja jest w trakcie. Opinię techniczną generuje arkusz (zakładka „Opinia”)."))
+            if (stage == 0 && it.osoba.isNotBlank()) c.addView(ui.link("✉ Mail z prośbą o wniosek w AMURAP") { mailDialog(it.osoba, it.numer) }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL })
             if (stage == 1) c.addView(ui.button("Oznacz jako zlikwidowane", primary = true) {
                 confirm("Zlikwidowano?", "Pozycja przejdzie do listy „Zlikwidowane” (w bazie zostaje).") { Sync.push(this, it.numer, mapOf("status" to Status.DISPOSED)) }
             }, ui.lp(10))
@@ -899,6 +900,7 @@ class MainActivity : Activity() {
             val limit = if (g == Status.NONE) 40 else 200
             for ((i, it) in l.take(limit).withIndex()) { if (i > 0) c.addView(ui.divider()); c.addView(itemRow(it)) }
             if (l.size > limit) c.addView(ui.link("Pokaż wszystkie (${l.size}) na liście ›") { closeAll(); selectMode(Mode.PERSON, focus = false); setQuery(pr.name); runLive() })
+            if (g == Status.DISPOSE) c.addView(ui.link("✉ Mail z prośbą o wniosek w AMURAP") { mailDialog(l[0].osoba, null) }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL })
             page.addView(c, ui.lp(6))
         }
         val disposed = pr.own.filter { it.status == Status.DISPOSED }
@@ -971,6 +973,52 @@ class MainActivity : Activity() {
             }
         }
         if (keepScroll) scroll.post { scroll.scrollTo(0, y) } else scroll.post { scroll.scrollTo(0, 0) }
+    }
+
+    /**
+     * Generator maila „wyklikaj wniosek o likwidację w AMURAP”: sprzęt osoby oznaczony „do likwidacji”, do zaznaczenia
+     * (z karty przedmiotu zaznaczony tylko on, z profilu wszystkie). Otwiera pocztę z odbiorcą z bazy Pracownicy albo kopiuje treść.
+     */
+    private fun mailDialog(osoba: String, only: String?) {
+        val all = Db.profile(Db.personKey(osoba)).own.filter { it.status == Status.DISPOSE }
+        if (all.isEmpty()) { Toaster.show(this, "Brak sprzętu „do likwidacji”"); return }
+        val to = Mail.emailOf(osoba)
+        val ja = Mail.signature()
+        val box = ui.vbox(18)
+        box.addView(ui.text("Do", 13f, Ui.DIM))
+        box.addView(ui.text(if (to.isNotBlank()) to else "brak adresu w bazie Pracownicy — wpiszesz w poczcie", 15f, if (to.isNotBlank()) Ui.FG else Ui.ORANGE).apply { setTextIsSelectable(true) })
+        box.addView(ui.text(Db.personFor(osoba)?.nazwa ?: osoba, 13f, Ui.DIM))
+        box.addView(ui.text("Przedmioty", 13f, Ui.DIM), ui.lp(12))
+        val picked = LinkedHashSet<String>(if (only != null && all.any { it.numer == only }) listOf(only) else all.map { it.numer })
+        val preview = ui.text("", 13f, Color.parseColor("#3A4453")).apply {
+            setTextIsSelectable(true); background = ui.rounded(Ui.FIXED_BG, 12); setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10))
+        }
+        fun draft() = Mail.likwidacja(all.filter { it.numer in picked }, to, ja)
+        fun refresh() { val d = draft(); preview.text = if (picked.isEmpty()) "Zaznacz co najmniej jeden przedmiot." else "Temat: ${d.subject}\n\n${d.body}" }
+        for (it in all) box.addView(android.widget.CheckBox(this).apply {
+            text = "${it.numer} — ${it.nazwa}"; textSize = 14f; setTextColor(Ui.FG); isChecked = it.numer in picked
+            setOnCheckedChangeListener { _, on -> if (on) picked += it.numer else picked -= it.numer; refresh() }
+        })
+        box.addView(ui.text("Treść", 13f, Ui.DIM), ui.lp(12))
+        box.addView(preview, ui.lp(4))
+        refresh()
+        val dlg = AlertDialog.Builder(this).setTitle("Mail: wniosek o likwidację").setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Otwórz pocztę", null).setNeutralButton("Kopiuj", null).setNegativeButton("Anuluj", null).show()
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            if (picked.isEmpty()) return@setOnClickListener
+            val d = draft()
+            val i = Intent(Intent.ACTION_SENDTO, Uri.parse(Mail.mailto(d))).apply {
+                if (d.to.isNotBlank()) putExtra(Intent.EXTRA_EMAIL, arrayOf(d.to))
+                putExtra(Intent.EXTRA_SUBJECT, d.subject); putExtra(Intent.EXTRA_TEXT, d.body)
+            }
+            launch(i); dlg.dismiss()
+        }
+        dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            if (picked.isEmpty()) return@setOnClickListener
+            val d = draft()
+            (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("mail", d.body))
+            Toaster.show(this, "Skopiowano treść maila")
+        }
     }
 
     private fun launch(i: Intent) { try { startActivity(i) } catch (_: Throwable) { Toaster.show(this, "Brak aplikacji do otwarcia") } }

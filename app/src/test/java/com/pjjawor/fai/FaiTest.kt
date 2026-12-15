@@ -127,7 +127,7 @@ class FaiTest {
         assertEquals(1, Db.search(Mode.PERSON, "lukasz").size)                             // „Łukasz”
         assertEquals(1, Db.search(Mode.PERSON, "lucja").size)
         assertTrue(Db.search(Mode.PERSON, "nowak").all { it.osoba == "Nowak Jan" })
-        assertEquals(10 + 1, Db.search(Mode.PLACE, "sala 94").size)
+        assertEquals(10 + 2, Db.search(Mode.PLACE, "sala 94").size)                      // krzesła + drukarka + projektor
         assertEquals(listOf("Wiśniewska Łucja"), Db.suggest(Mode.PERSON, "wisn"))
         assertEquals("30 pozycji · 6 148,80 zł", Db.summary(Db.search(Mode.NAME, "krzesło")))
         assertEquals("1 583,01 zł", Text.money(1583.01))
@@ -200,6 +200,33 @@ class FaiTest {
         // bez bazy Pracownicy (stary skrypt) nic nie ostrzega
         Db.setPersons(emptyList())
         assertTrue(Db.offList().isEmpty()); assertEquals(null, Db.offReason("Lewandowski Marek"))
+    }
+
+    @Test fun liquidationMailForHolder() {
+        assertEquals("1 środek trwały", Mail.srodki(1)); assertEquals("3 środki trwałe", Mail.srodki(3))
+        assertEquals("5 środków trwałych", Mail.srodki(5)); assertEquals("12 środków trwałych", Mail.srodki(12)); assertEquals("22 środki trwałe", Mail.srodki(22))
+        // odbiorca z bazy Pracownicy, podpis „Imię Nazwisko” z „Ja”
+        assertEquals("anna.kowalska@example.org", Mail.emailOf("Kowalska Anna"))
+        assertEquals("", Mail.emailOf("Lewandowski Marek"))
+        assertEquals("Jan Nowak", Mail.signature())
+        val one = Mail.likwidacja(listOf(Db.byNumer("PN/0201449")!!), Mail.emailOf("Kowalska Anna"), Mail.signature())
+        assertEquals("Prośba o wniosek o likwidację w AMURAP — PN/0201449", one.subject)
+        assertTrue(one.body.contains("wniosku o likwidację środka trwałego:\n\n• PN/0201449 — Drukarka laserowa XL-100 (stary nr: DRUKR-000101)\n"))
+        assertTrue(one.body.endsWith("Z poważaniem,\nJan Nowak\n"))
+        Db.applyLocal(Op("d1", "PN/0284516", mapOf("status" to Status.DISPOSE)))
+        val dispose = Db.profile(Db.personKey("Kowalska Anna")).own.filter { it.status == Status.DISPOSE }
+        val two = Mail.likwidacja(dispose, "a@b.pl", "")
+        assertEquals("Prośba o wniosek o likwidację w AMURAP — 2 środki trwałe", two.subject)
+        assertTrue(two.body.contains("następujących środków trwałych:"))
+        assertEquals(2, two.body.lines().count { it.startsWith("• ") })
+        val uri = Mail.mailto(two)
+        assertTrue(uri.startsWith("mailto:a@b.pl?subject=Pro%C5%9Bba%20o%20wniosek"))
+        assertFalse(uri.contains("+"))
+        // link na karcie przedmiotu i w profilu (grupa „Do likwidacji”)
+        val a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        a.javaClass.getDeclaredMethod("openItem", String::class.java).apply { isAccessible = true }.invoke(a, "PN/0201449")
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertTrue(texts(a.window.decorView).contains("✉ Mail z prośbą o wniosek w AMURAP"))
     }
 
     @Test fun loanStatesAndReturnOp() {
@@ -421,6 +448,16 @@ class FaiTest {
         val prof = texts(root)
         assertTrue("profil: $prof", prof.contains("84") && prof.contains("pon. 10–11") && prof.any { it.startsWith("Sprzęt na stanie") } && prof.any { it.startsWith("Do likwidacji") })
         save(root, "fai_profile.png", 4200)
+        assertTrue(prof.contains("✉ Mail z prośbą o wniosek w AMURAP"))
+        // generator maila o wniosek likwidacji (okno z profilu)
+        val md = MainActivity::class.java.getDeclaredMethod("mailDialog", String::class.java, String::class.java); md.isAccessible = true
+        md.invoke(act, "Kowalska Anna", null)
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        val dlg = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog() as android.app.AlertDialog
+        val dTxt = texts(dlg.window!!.decorView)
+        assertTrue("mail: $dTxt", dTxt.contains("anna.kowalska@example.org") && dTxt.any { it.contains("wyklikanie w systemie AMURAP") })
+        save(dlg.window!!.decorView.rootView, "fai_mail.png")
+        dlg.dismiss()
         // rewersy: lista i karta
         val os = MainActivity::class.java.getDeclaredMethod("openStatus", String::class.java); os.isAccessible = true
         os.invoke(act, "@loans")
