@@ -127,7 +127,7 @@ class FaiTest {
         assertEquals(1, Db.search(Mode.PERSON, "lukasz").size)                             // „Łukasz”
         assertEquals(1, Db.search(Mode.PERSON, "lucja").size)
         assertTrue(Db.search(Mode.PERSON, "nowak").all { it.osoba == "Nowak Jan" })
-        assertEquals(10 + 1, Db.search(Mode.PLACE, "sala 94").size)
+        assertEquals(10 + 2, Db.search(Mode.PLACE, "sala 94").size)                      // krzesła + drukarka + projektor
         assertEquals(listOf("Wiśniewska Łucja"), Db.suggest(Mode.PERSON, "wisn"))
         assertEquals("30 pozycji · 6 148,80 zł", Db.summary(Db.search(Mode.NAME, "krzesło")))
         assertEquals("1 583,01 zł", Text.money(1583.01))
