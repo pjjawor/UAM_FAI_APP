@@ -993,7 +993,7 @@ class MainActivity : Activity() {
         val preview = ui.text("", 13f, Color.parseColor("#3A4453")).apply {
             setTextIsSelectable(true); background = ui.rounded(Ui.FIXED_BG, 12); setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10))
         }
-        fun draft() = Mail.likwidacja(all.filter { it.numer in picked }, to, ja)
+        fun draft() = Mail.likwidacja(all.filter { it.numer in picked }, to, ja, Mail.nameOf(osoba))
         fun refresh() { val d = draft(); preview.text = if (picked.isEmpty()) "Zaznacz co najmniej jeden przedmiot." else "Temat: ${d.subject}\n\n${d.body}" }
         for (it in all) box.addView(android.widget.CheckBox(this).apply {
             text = "${it.numer} — ${it.nazwa}"; textSize = 14f; setTextColor(Ui.FG); isChecked = it.numer in picked

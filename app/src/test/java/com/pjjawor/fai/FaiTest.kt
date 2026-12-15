@@ -222,6 +222,12 @@ class FaiTest {
         val uri = Mail.mailto(two)
         assertTrue(uri.startsWith("mailto:a@b.pl?subject=Pro%C5%9Bba%20o%20wniosek"))
         assertFalse(uri.contains("+"))
+        // szablon z Ustawień arkusza (snapshot, skrypt v5): pola, nieznane pole zostaje, CRLF → LF
+        Db.applySnapshot(snapshot().put("script", 5).put("mailTemat", "Likwidacja: {numery}").put("mailTresc", "Dzień dobry {osoba},\r\n{ile}:\n{lista}\n{xyz}\n{podpis}"), null)
+        val t = Mail.likwidacja(listOf(Db.byNumer("PN/0201449")!!), "a@b.pl", "Jan Nowak", Mail.nameOf("Kowalska Anna"))
+        assertEquals("Likwidacja: PN/0201449", t.subject)
+        assertEquals("Dzień dobry Anna Kowalska,\n1 środek trwały:\n• PN/0201449 — Drukarka laserowa XL-100 (stary nr: DRUKR-000101)\n{xyz}\nJan Nowak\n", t.body)
+        Db.applySnapshot(snapshot(), null)
         // link na karcie przedmiotu i w profilu (grupa „Do likwidacji”)
         val a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
         a.javaClass.getDeclaredMethod("openItem", String::class.java).apply { isAccessible = true }.invoke(a, "PN/0201449")
