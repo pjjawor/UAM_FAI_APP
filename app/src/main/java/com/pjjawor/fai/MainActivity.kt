@@ -1619,7 +1619,7 @@ class MainActivity : Activity() {
     }
 
     /** Wiersz przedmiotu własnego: nazwa, nr, u kogo / miejsce; dotyk → karta. */
-    private fun ownRow(o: Own, showHolder: Boolean = true): View {
+    private fun ownRow(o: Own, showHolder: Boolean = true): LinearLayout {
         val sub = listOfNotNull(
             o.nr,
             o.kategoria.ifBlank { null },
