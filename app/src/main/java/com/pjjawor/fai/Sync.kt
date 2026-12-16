@@ -115,6 +115,48 @@ object Sync {
         }
     }
 
+    /** Zwrot wypożyczenia studentowi (albo cofnięcie zwrotu) — jak zwrot rewersu. */
+    fun returnUmowa(ctx: Context, u: Umowa, undo: Boolean = false) {
+        val op = Op(UUID.randomUUID().toString(), u.numer, emptyMap(), zwrot = u.nr, cofnij = undo, umowa = true)
+        Queue.add(op)
+        Db.applyLocal(op)
+        changed()
+        flushAsync(ctx)
+    }
+
+    /**
+     * Nowa umowa użyczenia (wypożyczenie studentowi) — tylko przy połączeniu: numer, dokument i PDF robi arkusz.
+     * [opId] stały dla jednego formularza (ponowienie nie utworzy drugiej umowy). Wynik na wątku głównym.
+     */
+    fun createUmowa(ctx: Context, opId: String, req: JSONObject, done: (Umowa?, String?) -> Unit) {
+        val app = ctx.applicationContext
+        if (!Prefs.configured(app)) { done(null, "Brak połączenia z arkuszem — ustaw adres i klucz"); return }
+        busy = true; changed()
+        exec.execute {
+            var umowa: Umowa? = null
+            var err: String? = null
+            try {
+                val op = JSONObject().put("id", opId).put("numer", req.optString("numer")).put("dev", Prefs.device(app)).put("umowa", req)
+                val res = JSONObject(post(app, JSONObject().put("key", Prefs.key(app)).put("ops", JSONArray().put(op)).toString()))
+                if (!res.optBoolean("ok")) throw IllegalStateException(res.optString("error", "błąd skryptu"))
+                val r = res.optJSONArray("results")?.optJSONObject(0) ?: throw IllegalStateException("Arkusz nie odpowiedział")
+                if (!r.optBoolean("ok")) throw IllegalStateException(r.optString("error", "Arkusz odrzucił umowę"))
+                val o = r.optJSONObject("umowa") ?: throw IllegalStateException("Arkusz nie zna jeszcze umów — potrzebna nowa wersja skryptu (6)")
+                Db.applyServerUmowa(o)
+                umowa = Db.umowaByNr(o.optString("nr"))
+                // świeża baza (rejestr, „Zmiany”) — zapisana w telefonie
+                try { Db.applySnapshot(JSONObject(get(app, "snapshot")), app) } catch (_: Throwable) {}
+                umowa = Db.umowaByNr(o.optString("nr")) ?: umowa
+            } catch (t: Throwable) {
+                err = friendly(t).let { if (it.startsWith("Brak internetu")) "Brak internetu — umowę tworzy arkusz, potrzebne połączenie" else it }
+            }
+            busy = false
+            val u = umowa; val e = err
+            main.post { done(u, e) }
+            changed()
+        }
+    }
+
     fun flushAsync(ctx: Context) {
         if (!Prefs.configured(ctx)) return
         val app = ctx.applicationContext
@@ -213,6 +255,7 @@ object Sync {
                 if (r.optBoolean("ok")) {
                     r.optJSONArray("row")?.let { Db.applyServerRow(it) }
                     r.optJSONObject("loan")?.let { Db.applyServerLoan(it); loans = true }
+                    r.optJSONObject("umowa")?.let { Db.applyServerUmowa(it); loans = true }
                 }
                 else synchronized(rejected) { rejected += (batch.firstOrNull { it.id == id }?.numer ?: "") + ": " + r.optString("error") }
             }

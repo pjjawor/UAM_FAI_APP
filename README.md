@@ -18,6 +18,9 @@ Dane są w prywatnym arkuszu Google właściciela; aplikacja łączy się z nim 
   Każde nazwisko w aplikacji prowadzi do tego samego profilu, każdy numer do tej samej karty przedmiotu.
 - **Rewersy**: lista (aktywne / po terminie / zwrócone), karta rewersu z PDF, oznaczanie zwrotu,
   wystawianie nowego rewersu z karty przedmiotu, profilu osoby albo listy (numer i PDF nadaje arkusz).
+- **Wypożyczenia studentom** (Listy → Inne listy, albo ⋮ na karcie przedmiotu): umowa użyczenia wypełniana danymi
+  sprzętu z bazy i danymi studenta; dokument i PDF tworzy arkusz z szablonu (skrypt v6). PESEL i adres trafiają tylko
+  do arkusza — telefon ich nie zapisuje. Lista aktywne / po terminie / zwrócone, karta umowy z PDF, oznaczanie zwrotu.
 - **Aktualizacje z aplikacji**: przy starcie (co najwyżej raz na 6 h) aplikacja sprawdza wydanie „latest”;
   gdy jest nowsza wersja, pokazuje komunikat, pobiera APK (z kontrolą SHA-256) i otwiera instalator Androida.
   Za pierwszym razem Android prosi o zgodę „Zezwalaj z tego źródła”. Ręcznie: Ustawienia → Sprawdź aktualizacje.

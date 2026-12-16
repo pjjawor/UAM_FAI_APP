@@ -68,10 +68,16 @@ class FaiTest {
                 put(JSONArray(listOf("R/2026/001", "2026-06-01", "PN/0332077", "Notebook Alfa 14 i5/16GB/512GB", "", 4601.18, "Jan Nowak", "P-0002", "praca zdalna", "2026-12-01", "PO TERMINIE", false, "", "https://example.org/r1.pdf", "2026-06-01 10:00", "")))
                 put(JSONArray(listOf("R/2026/002", "2026-02-01", "PN/0201449", "Drukarka laserowa XL-100", "", 1583.01, "Anna Kowalska", "P-0001", "", "2026-08-01", "zwrócony", true, "2026-07-30", "", "2026-02-01 10:00", "")))
             })
+            .put("umowyCols", JSONArray(umowaCols)).put("umowy", JSONArray().apply {
+                put(JSONArray(listOf("U/2026/001", "2026-10-08", "PN/0332076", "Notebook Alfa 14 i5/16GB/512GB", "SN123", 4601.18, "Ewa Studencka", "123456", "600 000 000", "", "2026-10-08", "2027-01-08", false, "", "https://example.org/u1", "https://example.org/u1.pdf", "z oprogramowaniem i zasilaczem", "")))
+                put(JSONArray(listOf("U/2026/002", "2026-03-01", "PN/0332077", "Notebook Alfa 14 i5/16GB/512GB", "", 4601.18, "Adam Studencki", "", "", "", "2026-03-01", "2026-06-01", true, "2026-05-30", "", "", "", "")))
+            })
+            .put("umowaMiesiace", 3).put("umowaWyposazenie", "z oprogramowaniem i zasilaczem").put("umowaStan", "jest nowy, kompletny i sprawny")
     }
 
     private val pracCols = listOf("id", "nazwa", "imie", "nazwisko", "tytul", "stanowisko", "stanowiskoDok", "zaklad", "pokoj", "telefon", "komorka", "email",
         "dyzurWydz", "dyzur1", "dyzur2", "status", "wykaz", "nrPrac")
+    private val umowaCols = listOf("nr", "data", "numer", "nazwa", "serial", "wartosc", "student", "album", "tel", "email", "od", "do", "zwrocono", "zwrotData", "doc", "pdf", "wyposazenie", "uwagi")
     private val loanCols = listOf("nr", "data", "numer", "nazwa", "serial", "wartosc", "osoba", "pid", "uzasad", "zwrotPlan", "stan", "zwrocono", "zwrotData", "pdf", "utworzono", "uwagi")
 
     @Before fun setUp() {
@@ -250,6 +256,54 @@ class FaiTest {
         assertTrue(l1.returned)
         assertEquals("01.12.2026", Text.date("2026-12-01"))
         assertTrue(Text.samePerson("Kowalska Anna", "Anna Kowalska")); assertFalse(Text.samePerson("Kowalska Anna", "Kowalska Ewa"))
+    }
+
+    @Test fun studentLoansStatesReturnOpAndPesel() {
+        val u = Db.umowaByNr("U/2026/001")!!
+        assertEquals(Loan.State.SOON, u.state("2026-12-30"))
+        assertEquals(Loan.State.OVERDUE, u.state("2027-01-09"))
+        assertEquals(Loan.State.RETURNED, Db.umowaByNr("U/2026/002")!!.state("2026-12-10"))
+        assertEquals("U/2026/001", Db.umowyOf("PN 0332076").single().nr)
+        assertEquals(3, Db.umowaMiesiace)
+        val op = Op("u", u.numer, emptyMap(), zwrot = u.nr, umowa = true)
+        val js = op.toJson("tel")
+        assertTrue(js.has("umowaZwrot") && !js.has("zwrot"))
+        val back = Op.fromJson(js)
+        assertTrue(back.umowa); assertEquals("U/2026/001", back.zwrot)
+        Db.applyLocal(back)
+        assertTrue(u.returned)
+        assertFalse(Db.loanByNr("R/2026/001")!!.returned)   // rewers nietknięty
+        assertTrue(peselOk("44051401359")); assertFalse(peselOk("44051401358")); assertFalse(peselOk("4405140135"))
+    }
+
+    @Test fun createStudentLoanSendsOnceAndKeepsNoPersonalData() {
+        val app = RuntimeEnvironment.getApplication()
+        Prefs.set(app, "url", "https://script.google.com/macros/s/TEST/exec"); Prefs.set(app, "key", "K")
+        val sent = ArrayList<JSONObject>()
+        Sync.transport = { url, body ->
+            if (body != null) {
+                val o = JSONObject(body); sent += o
+                val op = o.getJSONArray("ops").getJSONObject(0)
+                val r = op.getJSONObject("umowa")
+                JSONObject().put("ok", true).put("version", 9).put("results", JSONArray().put(JSONObject().put("id", op.getString("id")).put("ok", true)
+                    .put("umowa", JSONObject().put("nr", "U/2026/003").put("numer", r.getString("numer")).put("student", r.getString("student"))
+                        .put("data", "2026-12-16").put("od", "2026-12-16").put("do", "2027-03-16").put("zwrocono", false).put("pdf", "https://example.org/u3.pdf")))).toString()
+            } else if (url.contains("action=ping")) JSONObject().put("ok", true).put("version", 9).toString()
+            else JSONObject(snapshot().toString()).put("version", 9).put("script", 6).toString()
+        }
+        var got: Umowa? = null; var err: String? = "?"
+        val req = JSONObject().put("numer", "PN/0350003").put("student", "Jan Testowy").put("pesel", "44051401359").put("adres", "ul. Próbna 1, Poznań").put("miesiace", 3)
+        Sync.createUmowa(app, "op-u", req) { u, e -> got = u; err = e }
+        val t0 = System.currentTimeMillis()
+        while (got == null && err == "?" && System.currentTimeMillis() - t0 < 5000) { Shadows.shadowOf(android.os.Looper.getMainLooper()).idle(); Thread.sleep(20) }
+        assertEquals(null, err)
+        assertEquals(1, sent.size)
+        assertEquals("44051401359", sent[0].getJSONArray("ops").getJSONObject(0).getJSONObject("umowa").getString("pesel"))
+        // odświeżony snapshot nie ma U/2026/003, ale umowa z odpowiedzi zostaje dopisana
+        assertEquals("U/2026/003", got?.nr ?: Db.umowaByNr("U/2026/003")?.nr ?: "brak")
+        // w telefonie (plik bazy, kolejka) nie ma PESEL ani adresu
+        val stored = java.io.File(app.filesDir, "baza.json").takeIf { it.exists() }?.readText().orEmpty() + java.io.File(app.filesDir, "kolejka.json").takeIf { it.exists() }?.readText().orEmpty()
+        assertFalse(stored.contains("44051401359")); assertFalse(stored.contains("Próbna"))
     }
 
     @Test fun createLoanSendsOnceWithPersonId() {
@@ -476,6 +530,28 @@ class FaiTest {
         val ln = texts(root)
         assertTrue("rewers: $ln", ln.contains("Rewers R/2026/001") && ln.contains("Oznacz jako zwrócony"))
         save(root, "fai_loan.png")
+        act.onBackPressed(); act.onBackPressed()
+        // wypożyczenia studentom: lista, karta umowy, formularz
+        Db.applySnapshot(snapshot().put("script", 6), null)
+        os.invoke(act, "@umowy")
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        val um = texts(root)
+        assertTrue("umowy: $um", um.contains("+ Nowe wypożyczenie (umowa)") && um.any { it.contains("Ewa Studencka") })
+        save(root, "fai_umowy.png")
+        val ou = MainActivity::class.java.getDeclaredMethod("openUmowa", String::class.java); ou.isAccessible = true
+        ou.invoke(act, "U/2026/001")
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        val un = texts(root)
+        assertTrue("umowa: $un", un.contains("Umowa U/2026/001") && un.contains("Otwórz umowę (PDF)") && un.contains("Oznacz jako zwrócony"))
+        save(root, "fai_umowa.png")
+        val nu = MainActivity::class.java.getDeclaredMethod("newUmowa", String::class.java); nu.isAccessible = true
+        nu.invoke(act, "PN/0350003")
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        val udlg = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog() as android.app.AlertDialog
+        val uTxt = texts(udlg.window!!.decorView)
+        assertTrue("formularz: $uTxt", uTxt.any { it.startsWith("✓ Projektor Epsilon") } && uTxt.contains("z oprogramowaniem i zasilaczem"))
+        save(udlg.window!!.decorView.rootView, "fai_umowa_nowa.png", 3200)
+        udlg.dismiss()
         act.onBackPressed(); act.onBackPressed()
         // spoza listy pracowników: lista i ostrzeżenie w profilu
         os.invoke(act, "@off")

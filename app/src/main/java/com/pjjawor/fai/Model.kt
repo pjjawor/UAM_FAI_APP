@@ -107,6 +107,15 @@ object Db {
         private set
     var rewersMax = 6
         private set
+    /** Wypożyczenia studentom — umowy użyczenia (zakładka „Wypożyczenia”; od wersji 6 skryptu; bez PESEL i adresu). */
+    var umowy: List<Umowa> = emptyList()
+        private set
+    var umowaMiesiace = 3
+        private set
+    var umowaWyposazenie = "z oprogramowaniem i zasilaczem"
+        private set
+    var umowaStan = ""
+        private set
     /** „Ja” z Ustawień arkusza (do podpowiedzi przy własnym podpisie). */
     var ja = ""
         private set
@@ -164,6 +173,10 @@ object Db {
         mailTresc = o.optString("mailTresc", "")
         setPersons(table(o, "pracCols", "pracownicy").map { Person(it) })
         loans = table(o, "rewersyCols", "rewersy").filter { it["nr"].orEmpty().isNotBlank() }.map { Loan(HashMap(it)) }
+        umowy = table(o, "umowyCols", "umowy").filter { it["nr"].orEmpty().isNotBlank() }.map { Umowa(HashMap(it)) }
+        umowaMiesiace = o.optInt("umowaMiesiace", 3)
+        umowaWyposazenie = o.optString("umowaWyposazenie", "z oprogramowaniem i zasilaczem")
+        umowaStan = o.optString("umowaStan", "")
         places = (o.optJSONArray("places")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList()).let { (it + list.map { x -> x.miejsce }).filter { s -> s.isNotBlank() }.distinct().sortedBy { s -> Text.norm(s) } }
         if (save != null) {
             o.put("syncedAt", System.currentTimeMillis())
@@ -191,6 +204,7 @@ object Db {
     }
 
     fun setLoans(list: List<Loan>) { loans = list }
+    fun setUmowy(list: List<Umowa>) { umowy = list }
 
     private fun cellText(v: Any?): String = when (v) {
         null, JSONObject.NULL -> ""
@@ -306,10 +320,22 @@ object Db {
         if (ex != null) { ex.f.clear(); ex.f.putAll(m) } else loans = loans + Loan(m)
     }
 
+    fun umowyOf(numer: String) = umowy.filter { Text.code(it.numer) == Text.code(numer) }.sortedByDescending { it.data }
+    fun umowaByNr(nr: String) = umowy.firstOrNull { it.nr == nr }
+
+    fun applyServerUmowa(o: JSONObject) {
+        val m = HashMap<String, String>()
+        o.keys().forEach { k -> m[k] = cellText(o.opt(k)) }
+        val nr = m["nr"].orEmpty()
+        if (nr.isBlank()) return
+        val ex = umowaByNr(nr)
+        if (ex != null) { ex.f.clear(); ex.f.putAll(m) } else umowy = umowy + Umowa(m)
+    }
+
     /** Zmiana lokalna (od razu widoczna), zanim serwer ją potwierdzi. */
     fun applyLocal(op: Op) {
         if (op.zwrot != null) {
-            loanByNr(op.zwrot)?.f?.let { f ->
+            (if (op.umowa) umowaByNr(op.zwrot)?.f else loanByNr(op.zwrot)?.f)?.let { f ->
                 f["zwrocono"] = (!op.cofnij).toString()
                 f["zwrotData"] = if (op.cofnij) "" else java.text.SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(java.util.Date())
             }
@@ -402,10 +428,12 @@ object Db {
 /** Zmiana do wysłania do arkusza. [add] = nowa pozycja. Każda ma unikalne id (serwer stosuje ją dokładnie raz). */
 class Op(val id: String, val numer: String, val set: Map<String, String>, val confirmFixed: Boolean = false, val add: Map<String, String>? = null, val at: Long = System.currentTimeMillis(),
          /** Zwrot rewersu o tym numerze (albo cofnięcie zwrotu). */
-         val zwrot: String? = null, val cofnij: Boolean = false) {
+         val zwrot: String? = null, val cofnij: Boolean = false,
+         /** [zwrot] dotyczy umowy użyczenia (wypożyczenie studentowi), nie rewersu. */
+         val umowa: Boolean = false) {
     fun toJson(dev: String): JSONObject = JSONObject().apply {
         put("id", id); put("numer", numer); put("dev", dev); put("at", at)
-        if (zwrot != null) put("zwrot", JSONObject().put("nr", zwrot).put("cofnij", cofnij))
+        if (zwrot != null) put(if (umowa) "umowaZwrot" else "zwrot", JSONObject().put("nr", zwrot).put("cofnij", cofnij))
         else if (add != null) put("add", JSONObject(add as Map<*, *>).put("numer", numer))
         else put("set", JSONObject().apply { set.forEach { (k, v) -> if (k == "zrealizujZM") put(k, v == "true") else put(k, v) } })
         if (confirmFixed) put("confirmFixed", true)
@@ -416,8 +444,9 @@ class Op(val id: String, val numer: String, val set: Map<String, String>, val co
             val set = HashMap<String, String>()
             o.optJSONObject("set")?.let { s -> s.keys().forEach { k -> set[k] = s.opt(k).toString() } }
             val add = o.optJSONObject("add")?.let { a -> HashMap<String, String>().also { m -> a.keys().forEach { k -> m[k] = a.opt(k).toString() } } }
-            val z = o.optJSONObject("zwrot")
-            return Op(o.getString("id"), o.getString("numer"), set, o.optBoolean("confirmFixed"), add, o.optLong("at"), z?.optString("nr"), z?.optBoolean("cofnij") ?: false)
+            val uz = o.optJSONObject("umowaZwrot")
+            val z = o.optJSONObject("zwrot") ?: uz
+            return Op(o.getString("id"), o.getString("numer"), set, o.optBoolean("confirmFixed"), add, o.optLong("at"), z?.optString("nr"), z?.optBoolean("cofnij") ?: false, uz != null)
         }
     }
 }
@@ -485,13 +514,39 @@ class Loan(val f: MutableMap<String, String>) {
 
     enum class State(val label: String) { ACTIVE("wypożyczony"), SOON("zwrot ≤ 14 dni"), OVERDUE("po terminie"), RETURNED("zwrócony") }
 
-    fun state(today: String): State {
-        if (returned) return State.RETURNED
-        val due = zwrotPlan
-        if (due.isBlank()) return State.ACTIVE
-        if (due < today) return State.OVERDUE
-        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.ROOT)
-        val days = try { (fmt.parse(due)!!.time - fmt.parse(today)!!.time) / 86_400_000L } catch (_: Throwable) { 99L }
-        return if (days <= 14) State.SOON else State.ACTIVE
+    fun state(today: String): State = state(returned, zwrotPlan, today)
+
+    companion object {
+        /** Stan wypożyczenia (rewers albo umowa) na dziś — jak kolumna „Stan” w arkuszu. */
+        fun state(returned: Boolean, due: String, today: String): State {
+            if (returned) return State.RETURNED
+            if (due.isBlank()) return State.ACTIVE
+            if (due < today) return State.OVERDUE
+            val fmt = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.ROOT)
+            val days = try { (fmt.parse(due)!!.time - fmt.parse(today)!!.time) / 86_400_000L } catch (_: Throwable) { 99L }
+            return if (days <= 14) State.SOON else State.ACTIVE
+        }
     }
+}
+
+/** Wypożyczenie studentowi na umowę użyczenia (wiersz zakładki „Wypożyczenia”, bez PESEL i adresu). */
+class Umowa(val f: MutableMap<String, String>) {
+    operator fun get(k: String) = f[k].orEmpty()
+    val nr get() = this["nr"]
+    val numer get() = this["numer"]
+    val student get() = this["student"]
+    val data get() = this["data"]
+    val od get() = this["od"]
+    val doDnia get() = this["do"]
+    val returned get() = this["zwrocono"] == "true"
+    fun state(today: String) = Loan.state(returned, doDnia, today)
+}
+
+/** PESEL: 11 cyfr z poprawną cyfrą kontrolną (jak w skrypcie arkusza). */
+fun peselOk(p: String): Boolean {
+    val s = p.filterNot { it.isWhitespace() }
+    if (s.length != 11 || !s.all { it.isDigit() }) return false
+    val w = intArrayOf(1, 3, 7, 9, 1, 3, 7, 9, 1, 3)
+    val sum = (0 until 10).sumOf { w[it] * (s[it] - '0') }
+    return (10 - sum % 10) % 10 == s[10] - '0'
 }
