@@ -1,6 +1,7 @@
 package com.pjjawor.fai
 
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
@@ -40,22 +41,36 @@ object Labels {
     /** Tworzy PDF w pamięci podręcznej aplikacji i zwraca plik. */
     fun pdf(ctx: Context, items: List<Own>, kind: Kind, skip: Int = 0): File {
         val doc = PdfDocument()
+        var rest = items
+        var slot = skip.coerceAtLeast(0) % PER_PAGE
+        var pageNo = 0
+        while (rest.isNotEmpty()) {
+            val page = doc.startPage(PdfDocument.PageInfo.Builder(PAGE_W, PAGE_H, ++pageNo).create())
+            val n = minOf(rest.size, PER_PAGE - slot)
+            drawPage(page.canvas, rest.take(n), kind, slot)
+            doc.finishPage(page)
+            rest = rest.drop(n)
+            slot = 0
+        }
+        val dir = File(ctx.cacheDir, "etykiety").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() }
+        val f = File(dir, "etykiety_" + java.text.SimpleDateFormat("yyyyMMdd_HHmm", java.util.Locale.ROOT).format(java.util.Date()) + ".pdf")
+        f.outputStream().use { doc.writeTo(it) }
+        doc.close()
+        return f
+    }
+
+    /** Rysuje etykiety na stronie A4 (w punktach PDF, 595 × 842), zaczynając od naklejki [startSlot]. */
+    fun drawPage(c: Canvas, items: List<Own>, kind: Kind, startSlot: Int = 0) {
         val lw = 70f * MM; val lh = 37f * MM
         val mx = (PAGE_W - COLS * lw) / 2f; val my = (PAGE_H - ROWS * lh) / 2f
         val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; style = Paint.Style.FILL }
         val big = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; typeface = Typeface.DEFAULT_BOLD }
         val small = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; textSize = 7.5f }
         val tiny = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.DKGRAY; textSize = 6f }
-        var slot = skip.coerceAtLeast(0) % PER_PAGE
-        var page: PdfDocument.Page? = null
-        var pageNo = 0
-        for (o in items) {
-            if (page == null || slot >= PER_PAGE) {
-                page?.let { doc.finishPage(it) }
-                if (page != null) slot = 0
-                page = doc.startPage(PdfDocument.PageInfo.Builder(PAGE_W, PAGE_H, ++pageNo).create())
-            }
-            val c = page!!.canvas
+        for ((i, o) in items.withIndex()) {
+            val slot = startSlot + i
+            if (slot >= PER_PAGE) break
             val x = mx + (slot % COLS) * lw
             val y = my + (slot / COLS) * lh
             val pad = 3f * MM
@@ -82,19 +97,10 @@ object Labels {
                 }
                 fitText(big, o.nr, bw, 13f)
                 c.drawText(o.nr, x + pad, y + pad + bh + 13f, big)
-                val line = wrap(o.nazwa, small, bw, 2)
                 var ty = y + pad + bh + 23f
-                for (l in line) { c.drawText(l, x + pad, ty, small); ty += 9f }
+                for (l in wrap(o.nazwa, small, bw, 2)) { c.drawText(l, x + pad, ty, small); ty += 9f }
             }
-            slot++
         }
-        page?.let { doc.finishPage(it) }
-        val dir = File(ctx.cacheDir, "etykiety").apply { mkdirs() }
-        dir.listFiles()?.forEach { it.delete() }
-        val f = File(dir, "etykiety_" + java.text.SimpleDateFormat("yyyyMMdd_HHmm", java.util.Locale.ROOT).format(java.util.Date()) + ".pdf")
-        f.outputStream().use { doc.writeTo(it) }
-        doc.close()
-        return f
     }
 
     private fun fitText(p: Paint, s: String, w: Float, max: Float) {
