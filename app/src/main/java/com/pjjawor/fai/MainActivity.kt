@@ -73,6 +73,9 @@ class MainActivity : Activity() {
         data class Pe(val key: String) : Scr()
         data class Lo(val tab: Int) : Scr()
         data class Ln(val nr: String) : Scr()
+        /** Wypożyczenia studentom (umowy użyczenia): lista z zakładką i jedna umowa. */
+        data class Um(val tab: Int) : Scr()
+        data class Un(val nr: String) : Scr()
         object Off : Scr()
     }
     private val stack = ArrayList<Scr>()
@@ -437,13 +440,14 @@ class MainActivity : Activity() {
     private fun openStatus(st: String) {
         if (st == "@loans") { closeAll(); results = emptyList(); statusList = null; push(Scr.Lo(0)); return }
         if (st == "@off") { closeAll(); results = emptyList(); statusList = null; push(Scr.Off); return }
+        if (st == "@umowy") { closeAll(); results = emptyList(); statusList = null; push(Scr.Um(0)); return }
         closeAll()
         statusList = st
         results = if (st == "@checked") Db.items.filter { it["sprawdzono"] == today() } else Db.byStatus(st)
         showList()
     }
 
-    private fun statusTitle(st: String) = when (st) { "@checked" -> "Sprawdzone dziś"; "@loans" -> "Rewersy"; "@off" -> "Spoza listy pracowników"; else -> Status.label(st) }
+    private fun statusTitle(st: String) = when (st) { "@checked" -> "Sprawdzone dziś"; "@loans" -> "Rewersy"; "@off" -> "Spoza listy pracowników"; "@umowy" -> "Wypożyczenia studentom"; else -> Status.label(st) }
 
     /** Lista wyników (albo lista statusu) — przewijana, ze skalą. */
     private fun showList(codeInfo: CodeResult? = null, q: String = "") {
@@ -509,8 +513,8 @@ class MainActivity : Activity() {
     }
 
     private fun pickList() {
-        val opts = listOf(Status.DISPOSE, Status.DISPOSING, Status.MOVE, "@loans", "@checked", Status.DISPOSED, "@off")
-        val labels = opts.map { st -> statusTitle(st) + "  (" + (when (st) { "@checked" -> Db.items.count { it["sprawdzono"] == today() }; "@loans" -> Db.loans.count { !it.returned }; "@off" -> Db.offList().sumOf { it.items.size }; else -> Db.items.count { it.status == st } }) + ")" }
+        val opts = listOf(Status.DISPOSE, Status.DISPOSING, Status.MOVE, "@loans", "@umowy", "@checked", Status.DISPOSED, "@off")
+        val labels = opts.map { st -> statusTitle(st) + "  (" + (when (st) { "@checked" -> Db.items.count { it["sprawdzono"] == today() }; "@loans" -> Db.loans.count { !it.returned }; "@umowy" -> Db.umowy.count { !it.returned }; "@off" -> Db.offList().sumOf { it.items.size }; else -> Db.items.count { it.status == st } }) + ")" }
         AlertDialog.Builder(this).setTitle("Listy").setItems(labels.toTypedArray()) { _, i -> setQuery(""); openStatus(opts[i]) }.show()
     }
 
@@ -529,6 +533,7 @@ class MainActivity : Activity() {
     }
 
     private fun openLoan(nr: String) { hideKeyboard(); push(Scr.Ln(nr)) }
+    private fun openUmowa(nr: String) { hideKeyboard(); push(Scr.Un(nr)) }
 
     private fun push(s: Scr) {
         if (stack.lastOrNull() == s) { render(); return }
@@ -547,6 +552,8 @@ class MainActivity : Activity() {
             is Scr.Pe -> showPerson(s.key, keepScroll)
             is Scr.Lo -> showLoans(s.tab, keepScroll)
             is Scr.Ln -> showLoan(s.nr, keepScroll)
+            is Scr.Um -> showUmowy(s.tab, keepScroll)
+            is Scr.Un -> showUmowa(s.nr, keepScroll)
             is Scr.Off -> showOff(keepScroll)
             // pod spodem: lista statusu, wyniki wyszukiwania (liczone od nowa — z kartami osób w trybie „Osoba”) albo ekran główny
             null -> if (statusList != null) showList() else if (search.text.isNotBlank()) runLive() else if (results.isNotEmpty()) showList() else showHome()
@@ -654,6 +661,7 @@ class MainActivity : Activity() {
         page.addView(sc)
 
         loansSection(it)
+        umowySection(it)
         photosSection(it)
 
         // notatki
@@ -738,13 +746,14 @@ class MainActivity : Activity() {
     }
 
     private fun itemMenu(it: Item) {
-        val labels = arrayOf("Edytuj dane stałe…", "Kopiuj numer", "Profil osoby na stanie", "Wystaw rewers")
+        val labels = arrayOf("Edytuj dane stałe…", "Kopiuj numer", "Profil osoby na stanie", "Wystaw rewers", "Wypożycz studentowi (umowa)")
         AlertDialog.Builder(this).setItems(labels) { _, i ->
             when (i) {
                 0 -> editFixed(it)
                 1 -> { (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("numer", it.numer)); Toaster.show(this, "Skopiowano ${it.numer}") }
                 2 -> openPerson(it.osoba)
                 3 -> newLoan(it.numer, null)
+                4 -> newUmowa(it.numer)
             }
         }.show()
     }
@@ -830,7 +839,8 @@ class MainActivity : Activity() {
             if (it.status == Status.MOVE && it["doKogo"].isNotBlank()) "→ ${it["doKogo"]}" else null,
             if (it.status == Status.DISPOSING && it["nrWniosku"].isNotBlank()) "wniosek ${it["nrWniosku"]}" else null,
             if (it.status == Status.DISPOSED && it["dataLikw"].isNotBlank()) "zlikwidowano ${Text.date(it["dataLikw"])}" else null,
-            Db.loansOf(it.numer).firstOrNull { l -> !l.returned }?.let { l -> "rewers: ${l.osoba}" }
+            Db.loansOf(it.numer).firstOrNull { l -> !l.returned }?.let { l -> "rewers: ${l.osoba}" },
+            Db.umowyOf(it.numer).firstOrNull { u -> !u.returned }?.let { u -> "student: ${u.student}" }
         ).joinToString("  ·  ")
         return ui.row("", it.nazwa, sub, null, { openItem(it.numer) })
     }
@@ -1318,6 +1328,252 @@ class MainActivity : Activity() {
                 if (warn.isEmpty()) go()
                 else AlertDialog.Builder(this).setTitle("Sprawdź przed wystawieniem").setMessage("• " + warn.joinToString("\n• ") + "\n\nWystawić mimo to?")
                     .setPositiveButton("Wystaw") { _, _ -> go() }.setNegativeButton("Wróć", null).show()
+            }
+        }
+        dlg.show()
+    }
+
+    // ---------- wypożyczenia studentom (umowy użyczenia) ----------
+
+    /** Wiersz umowy: sprzęt albo student, nr, termin, stan; dotyk → karta umowy. */
+    private fun umowaRow(u: Umowa, showItem: Boolean = true): View {
+        val st = u.state(today())
+        val title = if (showItem) u["nazwa"].ifBlank { u.numer } else u.student
+        val sub = listOfNotNull(
+            u.nr,
+            u.student.takeIf { showItem },
+            if (u.returned) "zwrócono ${Text.date(u["zwrotData"])}".trimEnd() else "do ${Text.date(u.doDnia)}"
+        ).joinToString("  ·  ")
+        val r = ui.row("", title, sub, null, { openUmowa(u.nr) })
+        val (bg, fg) = loanColors(st)
+        r.addView(ui.badge(st.label, bg, fg))
+        return r
+    }
+
+    private fun showUmowy(tab: Int, keepScroll: Boolean) {
+        val y = scroll.scrollY
+        showPage("Wypożyczenia studentom", back = true)
+        val today = today()
+        val all = Db.umowy
+        val active = all.filter { !it.returned }.sortedBy { it.doDnia }
+        val overdue = active.filter { it.state(today) == Loan.State.OVERDUE }
+        val returned = all.filter { it.returned }.sortedByDescending { it["zwrotData"].ifBlank { it.data } }
+        page.addView(ui.button("+ Nowe wypożyczenie (umowa)", primary = true) { newUmowa(null) }, ui.lp(6))
+        page.addView(ui.segmented(listOf("Aktywne · ${active.size}", "Po terminie · ${overdue.size}", "Zwrócone · ${returned.size}"), tab) { t ->
+            stack[stack.size - 1] = Scr.Um(t); render()
+        }, ui.lp(12))
+        val list = when (tab) { 1 -> overdue; 2 -> returned; else -> active }
+        val c = ui.card(6)
+        for ((i, u) in list.withIndex()) { if (i > 0) c.addView(ui.divider()); c.addView(umowaRow(u)) }
+        if (list.isEmpty()) c.addView(ui.hint(when {
+            Db.script in 1..5 -> "Skrypt arkusza jest w starszej wersji (potrzebna 6). Odśwież bazę (⟳); jeśli to nie pomoże — w Apps Script: Wdróż → Zarządzaj wdrożeniami → ✎ → Nowa wersja → Wdróż."
+            tab == 1 -> "Nic po terminie."
+            tab == 2 -> "Brak zwróconych."
+            else -> "Brak wypożyczeń. Umowę sporządzisz tu albo z karty przedmiotu (⋮ → Wypożycz studentowi)."
+        }).apply { setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8)) })
+        page.addView(c, ui.lp(8))
+        page.addView(ui.hint("Rejestr z danymi osobowymi jest w arkuszu (zakładka „Wypożyczenia”) — PESEL i adres nie są zapisywane w telefonie. Umowy (Dokument + PDF) są na Dysku w „01 Dokumenty/Umowy użyczenia”.").apply { setPadding(ui.dp(4), ui.dp(14), ui.dp(4), 0) })
+        if (keepScroll) scroll.post { scroll.scrollTo(0, y) } else scroll.post { scroll.scrollTo(0, 0) }
+    }
+
+    private fun showUmowa(nr: String, keepScroll: Boolean) {
+        val u = Db.umowaByNr(nr) ?: run { gone(); return }
+        val y = scroll.scrollY
+        showPage("Umowa użyczenia", back = true)
+        val st = u.state(today())
+        val head = ui.card(16)
+        head.addView(ui.text("Umowa ${u.nr}", 20f, Ui.FG, true))
+        val (bg, fg) = loanColors(st)
+        head.addView(ui.hbox().apply {
+            setPadding(0, ui.dp(8), 0, 0)
+            addView(ui.badge(st.label, bg, fg))
+            if (Queue.all().any { q -> q.umowa && q.zwrot == u.nr }) addView(ui.badge("⏳ czeka na wysłanie", Ui.YELLOW_BG, Ui.ORANGE), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = ui.dp(6) })
+        })
+        page.addView(head, ui.lp(6))
+
+        val c = ui.card(8)
+        fun line(label: String, value: String, onClick: (() -> Unit)? = null) {
+            if (value.isBlank()) return
+            if (c.childCount > 0) c.addView(ui.divider())
+            c.addView(ui.row("", value, label, if (onClick != null) "›" else null, onClick).apply {
+                val mid = getChildAt(0) as LinearLayout
+                val v = mid.getChildAt(0) as TextView; val lb = mid.getChildAt(1); mid.removeAllViews(); mid.addView(lb); mid.addView(v)
+                if (onClick != null) { v.setTextColor(Ui.ACCENT); v.typeface = Typeface.DEFAULT_BOLD } else v.setTextIsSelectable(true)
+            })
+        }
+        val item = Db.byNumer(u.numer)
+        line("Sprzęt", (item?.nazwa ?: u["nazwa"]) + "\n" + u.numer, if (item != null) ({ openItem(u.numer) }) else null)
+        line("Student", u.student)
+        line("Nr albumu", u["album"])
+        line("Telefon", u["tel"], if (u["tel"].isNotBlank()) ({ launch(Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + u["tel"].filter { ch -> ch.isDigit() || ch == '+' }))) }) else null)
+        line("E-mail", u["email"], if (u["email"].contains("@")) ({ launch(Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:" + u["email"].trim()))) }) else null)
+        line("Okres", Text.date(u.od) + " – " + Text.date(u.doDnia))
+        if (u.returned) line("Zwrócono", Text.date(u["zwrotData"]).ifBlank { "tak" })
+        line("Nr seryjny", u["serial"])
+        line("Wartość", u["wartosc"].replace(",", ".").toDoubleOrNull()?.let { Text.money(it) } ?: u["wartosc"])
+        line("Wyposażenie", u["wyposazenie"])
+        line("Uwagi", u["uwagi"])
+        page.addView(c, ui.lp(8))
+
+        if (u["pdf"].startsWith("http")) page.addView(ui.button("Otwórz umowę (PDF)") { launch(Intent(Intent.ACTION_VIEW, Uri.parse(u["pdf"]))) }, ui.lp(10))
+        if (u["doc"].startsWith("http")) page.addView(ui.link("Popraw w Dokumentach Google") { launch(Intent(Intent.ACTION_VIEW, Uri.parse(u["doc"]))) }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }, ui.lp(4))
+        if (!u.returned) page.addView(ui.button("Oznacz jako zwrócony", primary = true) {
+            confirm("Sprzęt wrócił?", "Umowa ${u.nr} zostanie oznaczona jako zwrócona (data: dziś).") { Sync.returnUmowa(this, u); Toaster.show(this, "Zapisano zwrot") }
+        }, ui.lp(10))
+        else page.addView(ui.link("Cofnij zwrot (to pomyłka)") { confirm("Cofnąć zwrot?", "Umowa ${u.nr} znów będzie aktywna.") { Sync.returnUmowa(this, u, undo = true) } }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }, ui.lp(6))
+        page.addView(ui.hint("PESEL i adres studenta są tylko w arkuszu (zakładka „Wypożyczenia”).").apply { setPadding(ui.dp(4), ui.dp(14), ui.dp(4), 0) })
+        if (keepScroll) scroll.post { scroll.scrollTo(0, y) } else scroll.post { scroll.scrollTo(0, 0) }
+    }
+
+    /** Sekcja na karcie przedmiotu — tylko gdy sprzęt był wypożyczany studentom (nowe: menu ⋮). */
+    private fun umowySection(it: Item) {
+        val us = Db.umowyOf(it.numer)
+        if (us.isEmpty()) return
+        page.addView(ui.header("Wypożyczenia studentom"))
+        val c = ui.card(6)
+        for ((i, u) in us.withIndex()) { if (i > 0) c.addView(ui.divider()); c.addView(umowaRow(u, showItem = false)) }
+        if (it.status != Status.DISPOSED && us.none { u -> !u.returned }) c.addView(ui.link("+ Wypożycz studentowi") { newUmowa(it.numer) }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL })
+        page.addView(c)
+    }
+
+    /**
+     * Formularz umowy użyczenia: sprzęt (numer / skan), dane studenta, okres, wyposażenie i stan.
+     * Numer umowy, dokument z szablonu, PDF i wpis w rejestrze robi arkusz — potrzebne połączenie.
+     */
+    private fun newUmowa(numer: String?) {
+        if (Db.script in 1..5) {
+            AlertDialog.Builder(this).setTitle("Potrzebna nowa wersja skryptu")
+                .setMessage("Wypożyczenia studentom działają od wersji 6 skryptu arkusza. Odśwież bazę (⟳); jeśli to nie pomoże — w Apps Script: Wdróż → Zarządzaj wdrożeniami → ✎ → Nowa wersja → Wdróż.")
+                .setPositiveButton("OK", null).show()
+            return
+        }
+        val opId = java.util.UUID.randomUUID().toString()
+        val box = ui.vbox(18)
+        box.addView(ui.text("Sprzęt", 13f, Ui.DIM))
+        val nr = ui.field("Numer PN, seryjny albo stary", numer.orEmpty())
+        val nrRow = ui.hbox()
+        nrRow.addView(nr, ui.weight())
+        nrRow.addView(iconBtn(R.drawable.ic_barcode, "Skanuj kod") {
+            val opts = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_ALL_FORMATS).enableAutoZoom().build()
+            try { GmsBarcodeScanning.getClient(this, opts).startScan().addOnSuccessListener { bc -> nr.setText((bc.rawValue ?: "").trim()) } } catch (_: Throwable) { Toaster.show(this, "Skaner niedostępny") }
+        })
+        box.addView(nrRow, ui.lp(2))
+        val itemInfo = ui.hint("")
+        box.addView(itemInfo)
+        fun resolveItem(): Item? = Db.findCode(nr.text.toString()).exact.singleOrNull()
+            ?: Db.items.filter { x -> x["serial"].isNotBlank() && Text.code(x["serial"]) == Text.code(nr.text.toString()) }.singleOrNull()
+        fun updateInfo() {
+            val q = nr.text.toString().trim()
+            val it = resolveItem()
+            val active = it?.let { x -> Db.umowyOf(x.numer).firstOrNull { u -> !u.returned } }
+            itemInfo.text = when {
+                q.isEmpty() -> "Wpisz albo zeskanuj numer."
+                it == null -> if (Db.findCode(q).exact.size > 1) "⚠ Ten numer ma kilka pozycji — wpisz PN." else "✗ Nie ma takiego numeru w bazie."
+                else -> "✓ ${it.nazwa}" + (if (it["serial"].isNotBlank()) " · s/n ${it["serial"]}" else " · ⚠ brak nr seryjnego") +
+                    (it.wartosc?.let { w -> " · " + Text.money(w) } ?: "") + (if (it.status.isNotBlank()) " · ⚠ ${Status.label(it.status)}" else "") +
+                    (if (active != null) " · ⚠ wypożyczony: ${active.student}" else "")
+            }
+            itemInfo.setTextColor(if (it == null && q.isNotEmpty()) Ui.RED else Ui.DIM)
+        }
+        nr.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) { updateInfo() }
+        })
+        updateInfo()
+
+        fun label(t: String) = box.addView(ui.text(t, 13f, Ui.DIM), ui.lp(12))
+        label("Student")
+        val who = ui.field("Imię i nazwisko").apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PERSON_NAME or InputType.TYPE_TEXT_FLAG_CAP_WORDS }
+        box.addView(who, ui.lp(2))
+        val pesel = ui.field("PESEL").apply { inputType = InputType.TYPE_CLASS_NUMBER }
+        box.addView(pesel, ui.lp(6))
+        val peselInfo = ui.hint("")
+        box.addView(peselInfo)
+        pesel.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                val p = s.toString().trim()
+                peselInfo.text = if (p.length < 11) "" else if (peselOk(p)) "✓ PESEL poprawny" else "⚠ PESEL nie przechodzi sumy kontrolnej — sprawdź"
+                peselInfo.setTextColor(if (p.length >= 11 && !peselOk(p)) Ui.RED else Ui.DIM)
+            }
+        })
+        val adres = ui.field("Adres zamieszkania (ulica, nr, kod, miasto)", lines = 2).apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_POSTAL_ADDRESS or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES }
+        box.addView(adres, ui.lp(6))
+        val album = ui.field("Nr albumu (opcjonalnie)").apply { inputType = InputType.TYPE_CLASS_NUMBER }
+        box.addView(album, ui.lp(6))
+        val tel = ui.field("Telefon (opcjonalnie)").apply { inputType = InputType.TYPE_CLASS_PHONE }
+        box.addView(tel, ui.lp(6))
+        val email = ui.field("E-mail (opcjonalnie)").apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS }
+        box.addView(email, ui.lp(6))
+
+        val choices = (listOf(1, 2, 3, 4, 5, 6, 9, 12) + Db.umowaMiesiace.coerceIn(1, 24)).distinct().sorted()
+        var months = Db.umowaMiesiace.coerceIn(1, 24)
+        label("Okres (miesiące)")
+        val monthsBox = ui.vbox()
+        val dueInfo = ui.hint("")
+        fun drawMonths() {
+            monthsBox.removeAllViews()
+            monthsBox.addView(ui.segmented(choices.map { it.toString() }, choices.indexOf(months)) { i -> months = choices[i]; drawMonths() })
+            val cal = java.util.Calendar.getInstance().apply { add(java.util.Calendar.MONTH, months) }
+            dueInfo.text = "Od dziś do " + SimpleDateFormat("dd.MM.yyyy", Locale.ROOT).format(cal.time)
+        }
+        drawMonths()
+        box.addView(monthsBox, ui.lp(2))
+        box.addView(dueInfo)
+
+        label("Wyposażenie (po nazwie sprzętu w § 1)")
+        val wyp = ui.field("np. z oprogramowaniem i zasilaczem", Db.umowaWyposazenie)
+        box.addView(wyp, ui.lp(2))
+        label("Stan sprzętu (§ 2: „Przedmiot użyczenia …”)")
+        val stan = ui.field("np. jest kompletny i sprawny", Db.umowaStan, lines = 2)
+        box.addView(stan, ui.lp(2))
+        label("Uwagi (tylko w rejestrze)")
+        val uwagi = ui.field("opcjonalnie")
+        box.addView(uwagi, ui.lp(2))
+        box.addView(ui.hint("PESEL i adres trafiają tylko do arkusza i do umowy — nie zostają w telefonie. Umowę (PDF do druku) tworzy arkusz z szablonu.").apply { setPadding(0, ui.dp(10), 0, 0) })
+
+        val dlg = AlertDialog.Builder(this).setTitle("Wypożyczenie studentowi").setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Utwórz umowę", null).setNegativeButton("Anuluj", null).create()
+        dlg.setOnShowListener {
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val item = resolveItem()
+                val name = who.text.toString().trim().replace(Regex("\\s+"), " ")
+                val p = pesel.text.toString().filterNot { ch -> ch.isWhitespace() }
+                val adr = adres.text.toString().trim().replace(Regex("\\s*\\n\\s*"), ", ")
+                when {
+                    item == null -> { Toaster.show(this, "Wybierz sprzęt z bazy"); return@setOnClickListener }
+                    item.status == Status.DISPOSED -> { Toaster.show(this, "Sprzęt jest zlikwidowany"); return@setOnClickListener }
+                    name.isEmpty() -> { Toaster.show(this, "Wpisz imię i nazwisko studenta"); return@setOnClickListener }
+                    p.isEmpty() -> { Toaster.show(this, "Wpisz PESEL"); return@setOnClickListener }
+                    adr.isEmpty() -> { Toaster.show(this, "Wpisz adres zamieszkania"); return@setOnClickListener }
+                    stan.text.isBlank() -> { Toaster.show(this, "Uzupełnij stan sprzętu"); return@setOnClickListener }
+                }
+                item!!
+                val active = Db.umowyOf(item.numer).firstOrNull { u -> !u.returned }
+                val warn = listOfNotNull(
+                    if (!peselOk(p)) "PESEL nie przechodzi sumy kontrolnej" else null,
+                    if (item.status.isNotBlank()) "status sprzętu: „${Status.label(item.status)}”" else null,
+                    if (item["serial"].isBlank()) "brak numeru seryjnego w bazie (w umowie go nie będzie)" else null,
+                    if (active != null) "sprzęt ma niezwróconą umowę ${active.nr} (${active.student})" else null,
+                    Db.loansOf(item.numer).firstOrNull { l -> !l.returned }?.let { l -> "sprzęt ma niezwrócony rewers ${l.nr} (${l.osoba})" }
+                )
+                val req = org.json.JSONObject().put("numer", item.numer).put("student", name).put("pesel", p).put("adres", adr)
+                    .put("album", album.text.toString().trim()).put("tel", tel.text.toString().trim()).put("email", email.text.toString().trim())
+                    .put("miesiace", months).put("wyposazenie", wyp.text.toString().trim()).put("stan", stan.text.toString().trim())
+                    .put("uwagi", uwagi.text.toString().trim()).put("mimo", active != null)
+                val go = {
+                    val wait = AlertDialog.Builder(this).setMessage("Tworzę umowę… (arkusz wypełnia szablon i robi PDF, to trwa kilka sekund)").setCancelable(false).show()
+                    Sync.createUmowa(this, opId, req) { u, err ->
+                        try { wait.dismiss() } catch (_: Throwable) {}
+                        if (u != null) { dlg.dismiss(); Toaster.show(this, "Umowa ${u.nr} gotowa"); openUmowa(u.nr) }
+                        else AlertDialog.Builder(this).setTitle("Umowa nie została utworzona").setMessage((err ?: "Nieznany błąd") + "\n\nFormularz zostaje — możesz spróbować ponownie (nie powstanie druga umowa).").setPositiveButton("OK", null).show()
+                    }
+                }
+                if (warn.isEmpty()) go()
+                else AlertDialog.Builder(this).setTitle("Sprawdź przed utworzeniem").setMessage("• " + warn.joinToString("\n• ") + "\n\nUtworzyć mimo to?")
+                    .setPositiveButton("Utwórz") { _, _ -> go() }.setNegativeButton("Wróć", null).show()
             }
         }
         dlg.show()
