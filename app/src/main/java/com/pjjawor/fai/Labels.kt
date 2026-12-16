@@ -64,7 +64,7 @@ object Labels {
     fun drawPage(c: Canvas, items: List<Own>, kind: Kind, startSlot: Int = 0) {
         val lw = 70f * MM; val lh = 37f * MM
         val mx = (PAGE_W - COLS * lw) / 2f; val my = (PAGE_H - ROWS * lh) / 2f
-        val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; style = Paint.Style.FILL }
+        val ink = Paint().apply { color = Color.BLACK; style = Paint.Style.FILL; isAntiAlias = false }
         val big = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; typeface = Typeface.DEFAULT_BOLD }
         val small = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; textSize = 7.5f }
         val tiny = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.DKGRAY; textSize = 6f }
@@ -76,11 +76,13 @@ object Labels {
             val pad = 3f * MM
             val m = matrix(o.nr, kind)
             if (kind == Kind.QR) {
-                val s = lh - 2 * pad
+                // margines ciszy wokół kodu QR: brzeg naklejki + 1,5 mm
+                val q = pad + 1.5f * MM
+                val s = lh - 2 * q
                 val cell = s / m.width
                 for (yy in 0 until m.height) for (xx in 0 until m.width) if (m[xx, yy])
-                    c.drawRect(x + pad + xx * cell, y + pad + yy * cell, x + pad + (xx + 1) * cell + 0.05f, y + pad + (yy + 1) * cell + 0.05f, ink)
-                val tx = x + pad + s + 2.5f * MM
+                    c.drawRect(x + q + xx * cell, y + q + yy * cell, x + q + (xx + 1) * cell + 0.05f, y + q + (yy + 1) * cell + 0.05f, ink)
+                val tx = x + q + s + 2.5f * MM
                 val tw = x + lw - pad - tx
                 fitText(big, o.nr, tw, 16f)
                 c.drawText(o.nr, tx, y + pad + 14f, big)

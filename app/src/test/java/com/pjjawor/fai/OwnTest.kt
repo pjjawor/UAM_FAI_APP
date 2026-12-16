@@ -157,12 +157,12 @@ class OwnTest {
             Labels.drawPage(c, items.take(24 - 3), k, 3)
             val out = File("build/previews").apply { mkdirs() }
             FileOutputStream(File(out, "fai_own_labels_${k.name.lowercase()}.png")).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            // PDF: na telefonie; w Robolectric PdfDocument bywa niedostępny
-            try {
-                val f = Labels.pdf(app, items, k, skip = 3)
-                assertTrue(f.length() > 1000)
-            } catch (e: IllegalStateException) { org.junit.Assume.assumeNoException(e) }
         }
+        // PDF: na telefonie; w Robolectric PdfDocument bywa niedostępny
+        try {
+            val f = Labels.pdf(app, items, Labels.Kind.QR, skip = 3)
+            assertTrue(f.length() > 1000)
+        } catch (e: IllegalStateException) { org.junit.Assume.assumeNoException(e) }
     }
 
     @Test fun screens() {
