@@ -76,6 +76,9 @@ class MainActivity : Activity() {
         /** Wypożyczenia studentom (umowy użyczenia): lista z zakładką i jedna umowa. */
         data class Um(val tab: Int) : Scr()
         data class Un(val nr: String) : Scr()
+        /** Sprzęt własny: lista z zakładką i karta przedmiotu. */
+        data class Ow(val tab: Int) : Scr()
+        data class Oi(val nr: String) : Scr()
         object Off : Scr()
     }
     private val stack = ArrayList<Scr>()
@@ -312,6 +315,7 @@ class MainActivity : Activity() {
         if (mode != Mode.CODE) { runLive(); hideKeyboard(); if (results.size == 1) openItem(results[0].numer); return }
         val r = Db.findCode(q)
         hideKeyboard()
+        if (r.exact.isEmpty()) Db.ownByCode(q)?.let { o -> setQuery(""); openOwn(o.nr); return }
         when {
             r.exact.size == 1 -> {
                 val it = r.exact[0]
@@ -418,6 +422,12 @@ class MainActivity : Activity() {
         }, active.toString(), { openStatus("@loans") }, compact = true)
         if (overdue > 0) ((loanRow.getChildAt(0) as LinearLayout).getChildAt(1) as TextView).setTextColor(Ui.RED)
         grid.addView(loanRow)
+        // sprzęt własny: na wierzchu tylko, gdy coś jest wydane (inaczej w „Inne listy”)
+        val ownOut = Db.own.count { it.out && !it.wycofany }
+        if (ownOut > 0) {
+            grid.addView(ui.divider())
+            grid.addView(ui.row("", "Sprzęt własny — wydany", null, ownOut.toString(), { openStatus("@own") }, compact = true))
+        }
         grid.addView(ui.divider())
         grid.addView(ui.row("", "Inne listy", null, "›", { pickList() }, compact = true).apply {
             ((getChildAt(0) as LinearLayout).getChildAt(0) as TextView).setTextColor(Ui.DIM)
@@ -441,13 +451,14 @@ class MainActivity : Activity() {
         if (st == "@loans") { closeAll(); results = emptyList(); statusList = null; push(Scr.Lo(0)); return }
         if (st == "@off") { closeAll(); results = emptyList(); statusList = null; push(Scr.Off); return }
         if (st == "@umowy") { closeAll(); results = emptyList(); statusList = null; push(Scr.Um(0)); return }
+        if (st == "@own") { closeAll(); results = emptyList(); statusList = null; push(Scr.Ow(if (Db.own.any { it.out && !it.wycofany }) 0 else 2)); return }
         closeAll()
         statusList = st
         results = if (st == "@checked") Db.items.filter { it["sprawdzono"] == today() } else Db.byStatus(st)
         showList()
     }
 
-    private fun statusTitle(st: String) = when (st) { "@checked" -> "Sprawdzone dziś"; "@loans" -> "Rewersy"; "@off" -> "Spoza listy pracowników"; "@umowy" -> "Wypożyczenia studentom"; else -> Status.label(st) }
+    private fun statusTitle(st: String) = when (st) { "@checked" -> "Sprawdzone dziś"; "@loans" -> "Rewersy"; "@off" -> "Spoza listy pracowników"; "@umowy" -> "Wypożyczenia studentom"; "@own" -> "Sprzęt własny"; else -> Status.label(st) }
 
     /** Lista wyników (albo lista statusu) — przewijana, ze skalą. */
     private fun showList(codeInfo: CodeResult? = null, q: String = "") {
@@ -477,11 +488,13 @@ class MainActivity : Activity() {
             for (k in keys.take(3)) listHeader.addView(personCard(k), ui.lp(4))
             if (keys.size > 3) listHeader.addView(ui.hint("…i ${keys.size - 3} innych osób — wpisz więcej liter."))
         }
+        if (st == null && q.isNotBlank() && (mode == Mode.CODE || mode == Mode.NAME)) ownMatches(q)
         if (results.isEmpty()) {
-            listHeader.addView(ui.text(if (st != null) "Pusto" else "Nic nie znaleziono", 16f, Ui.FG, true).apply { setPadding(ui.dp(4), ui.dp(12), 0, 0) })
+            listHeader.addView(ui.text(if (st != null) "Pusto" else "Nic nie znaleziono" + if (st == null && Db.findOwn(q).isNotEmpty()) " w Bazie" else "", 16f, Ui.FG, true).apply { setPadding(ui.dp(4), ui.dp(12), 0, 0) })
             if (st == null && mode == Mode.CODE && q.isNotBlank()) {
-                listHeader.addView(ui.hint("Brak pozycji o numerze „$q”. Sprzęt spoza wykazu możesz dopisać do bazy."))
-                listHeader.addView(ui.button("+ Dodaj nową pozycję", primary = true) { addDialog(q) }, ui.lp(10))
+                listHeader.addView(ui.hint("Brak pozycji o numerze „$q”. Sprzęt z wykazu, którego brakuje, możesz dopisać do Bazy; drobny sprzęt spoza ewidencji — do sprzętu własnego."))
+                listHeader.addView(ui.button("+ Dodaj nową pozycję do Bazy", primary = true) { addDialog(q) }, ui.lp(10))
+                if (Db.ownByCode(q) == null) listHeader.addView(ui.button("+ Dodaj do sprzętu własnego") { addOwn(q) }, ui.lp(8))
             } else if (st == null) listHeader.addView(ui.hint(when (mode) {
                 Mode.PERSON -> "Wpisz fragment nazwiska — podpowiedzi pojawią się nad trybami."
                 Mode.PLACE -> "Miejsce to „realne miejsce” wpisane przy pozycji (np. sala 94, pokój 7.3)."
@@ -513,8 +526,8 @@ class MainActivity : Activity() {
     }
 
     private fun pickList() {
-        val opts = listOf(Status.DISPOSE, Status.DISPOSING, Status.MOVE, "@loans", "@umowy", "@checked", Status.DISPOSED, "@off")
-        val labels = opts.map { st -> statusTitle(st) + "  (" + (when (st) { "@checked" -> Db.items.count { it["sprawdzono"] == today() }; "@loans" -> Db.loans.count { !it.returned }; "@umowy" -> Db.umowy.count { !it.returned }; "@off" -> Db.offList().sumOf { it.items.size }; else -> Db.items.count { it.status == st } }) + ")" }
+        val opts = listOf(Status.DISPOSE, Status.DISPOSING, Status.MOVE, "@loans", "@own", "@umowy", "@checked", Status.DISPOSED, "@off")
+        val labels = opts.map { st -> statusTitle(st) + "  (" + (when (st) { "@checked" -> Db.items.count { it["sprawdzono"] == today() }; "@loans" -> Db.loans.count { !it.returned }; "@umowy" -> Db.umowy.count { !it.returned }; "@own" -> Db.own.count { it.out && !it.wycofany }; "@off" -> Db.offList().sumOf { it.items.size }; else -> Db.items.count { it.status == st } }) + ")" }
         AlertDialog.Builder(this).setTitle("Listy").setItems(labels.toTypedArray()) { _, i -> setQuery(""); openStatus(opts[i]) }.show()
     }
 
@@ -554,6 +567,8 @@ class MainActivity : Activity() {
             is Scr.Ln -> showLoan(s.nr, keepScroll)
             is Scr.Um -> showUmowy(s.tab, keepScroll)
             is Scr.Un -> showUmowa(s.nr, keepScroll)
+            is Scr.Ow -> showOwnList(s.tab, keepScroll)
+            is Scr.Oi -> showOwn(s.nr, keepScroll)
             is Scr.Off -> showOff(keepScroll)
             // pod spodem: lista statusu, wyniki wyszukiwania (liczone od nowa — z kartami osób w trybie „Osoba”) albo ekran główny
             null -> if (statusList != null) showList() else if (search.text.isNotBlank()) runLive() else if (results.isNotEmpty()) showList() else showHome()
@@ -824,6 +839,7 @@ class MainActivity : Activity() {
             p?.let { listOf(it["dyzur1"], it["dyzurWydz"]).firstOrNull { d -> d.isNotBlank() } }?.let { "dyżur: $it" },
             "sprzęt: ${pr.own.count { it.status != Status.DISPOSED }}",
             pr.loans.count { !it.returned }.let { if (it > 0) "rewersy: $it" else null },
+            pr.ownHeld.size.let { if (it > 0) "sprzęt własny: $it" else null },
             if (Db.offReason(p) != null) "spoza listy pracowników" else null
         )
         c.addView(ui.text(parts.joinToString("  ·  "), 13f, Ui.DIM, lines = 2).apply { setPadding(ui.dp(30), ui.dp(2), 0, 0) })
@@ -849,7 +865,7 @@ class MainActivity : Activity() {
         val y = scroll.scrollY
         val pr = Db.profile(key)
         val p = pr.person
-        if (p == null && pr.own.isEmpty() && pr.incoming.isEmpty() && pr.loans.isEmpty()) {
+        if (p == null && pr.own.isEmpty() && pr.incoming.isEmpty() && pr.loans.isEmpty() && pr.ownHeld.isEmpty()) {
             showPage("Osoba", back = true)
             page.addView(ui.text(pr.name, 20f, Ui.FG, true), ui.lp(8))
             page.addView(ui.hint("Nie ma tej osoby w bazie Pracownicy ani sprzętu na jej nazwisko."))
@@ -934,6 +950,7 @@ class MainActivity : Activity() {
         if (pr.loans.isEmpty()) lc.addView(ui.hint("Brak rewersów.").apply { setPadding(ui.dp(8), ui.dp(8), 0, ui.dp(4)) })
         lc.addView(ui.link("+ Wystaw rewers tej osobie") { newLoan(null, p?.nazwa ?: pr.name) }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL })
         page.addView(lc)
+        ownSection(pr)
         if (keepScroll) scroll.post { scroll.scrollTo(0, y) } else scroll.post { scroll.scrollTo(0, 0) }
     }
 
@@ -1577,6 +1594,428 @@ class MainActivity : Activity() {
             }
         }
         dlg.show()
+    }
+
+    // ---------- sprzęt własny (własna ewidencja spoza wykazu) ----------
+
+    private fun openOwn(nr: String) { hideKeyboard(); push(Scr.Oi(nr)) }
+
+    /** Za stary skrypt arkusza (sprzęt własny od wersji 7) — komunikat i true. */
+    private fun ownNeedsScript(): Boolean {
+        if (Db.script !in 1..6) return false
+        AlertDialog.Builder(this).setTitle("Potrzebna nowa wersja skryptu")
+            .setMessage("Sprzęt własny działa od wersji 7 skryptu arkusza. Odśwież bazę (⟳); jeśli to nie pomoże — w Apps Script: Wdróż → Zarządzaj wdrożeniami → ✎ → Nowa wersja → Wdróż.")
+            .setPositiveButton("OK", null).show()
+        return true
+    }
+
+    private val OWN_OUT_BG = Color.parseColor("#EDE9FE")
+    private val OWN_OUT_FG = Color.parseColor("#5B21B6")
+
+    private fun ownBadge(o: Own): View = when {
+        o.wycofany -> ui.badge("wycofany", Color.parseColor("#E6E8EC"), Ui.DIM)
+        o.out -> ui.badge("wydany", OWN_OUT_BG, OWN_OUT_FG)
+        else -> ui.badge("na miejscu", Color.parseColor("#E5F4EC"), Ui.GREEN)
+    }
+
+    /** Wiersz przedmiotu własnego: nazwa, nr, u kogo / miejsce; dotyk → karta. */
+    private fun ownRow(o: Own, showHolder: Boolean = true): View {
+        val sub = listOfNotNull(
+            o.nr,
+            o.kategoria.ifBlank { null },
+            if (showHolder && o.out) "u: ${o.uKogo}" + (if (o.wydano.isNotBlank()) " od ${Text.date(o.wydano.take(10))}" else "") else null,
+            if (!o.out && o.miejsce.isNotBlank()) "📍 ${o.miejsce}" else null
+        ).joinToString("  ·  ")
+        val r = ui.row("", o.nazwa.ifBlank { o.nr }, sub, null, { openOwn(o.nr) })
+        r.addView(ownBadge(o))
+        return r
+    }
+
+    private fun showOwnList(tab: Int, keepScroll: Boolean) {
+        val y = scroll.scrollY
+        showPage("Sprzęt własny", back = true)
+        val all = Db.own.sortedBy { Db.ownSortKey(it.nr) }
+        val out = all.filter { it.out && !it.wycofany }.sortedBy { Text.norm(it.uKogo) }
+        val home = all.filter { !it.out && !it.wycofany }
+        val gone = all.filter { it.wycofany }
+        val bar = ui.hbox()
+        bar.addView(ui.button("+ Dodaj", primary = true) { addOwn(null) }, ui.weight())
+        bar.addView(ui.button("Etykiety do druku") { labelsDialog(null) }, ui.weight(left = 8))
+        page.addView(bar, ui.lp(6))
+        page.addView(ui.segmented(listOf("Wydane · ${out.size}", "Na miejscu · ${home.size}", "Wszystkie · ${all.size}"), tab) { t ->
+            stack[stack.size - 1] = Scr.Ow(t); render()
+        }, ui.lp(12))
+        val c = ui.card(6)
+        when (tab) {
+            0 -> {
+                // pogrupowane według osoby
+                var prev = ""
+                for ((i, o) in out.withIndex()) {
+                    if (i > 0) c.addView(ui.divider())
+                    if (Text.norm(o.uKogo) != prev) {
+                        prev = Text.norm(o.uKogo)
+                        c.addView(ui.link(o.uKogo + "  ›") { openPerson(o.uKogo, o.pid) }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL })
+                    }
+                    c.addView(ownRow(o, showHolder = false))
+                }
+            }
+            1 -> for ((i, o) in home.withIndex()) { if (i > 0) c.addView(ui.divider()); c.addView(ownRow(o)) }
+            else -> for ((i, o) in (all - gone.toSet() + gone).withIndex()) { if (i > 0) c.addView(ui.divider()); c.addView(ownRow(o)) }
+        }
+        if (c.childCount == 0) c.addView(ui.hint(when {
+            Db.script in 1..6 -> "Skrypt arkusza jest w starszej wersji (potrzebna 7). Odśwież bazę (⟳)."
+            all.isEmpty() -> "Jeszcze nic tu nie ma. Dodaj pierwszy przedmiot (+ Dodaj) — numer nada się sam (${Db.nextOwnNr()}), potem wydrukuj etykietę."
+            tab == 0 -> "Nic nie jest teraz wydane."
+            else -> "Pusto."
+        }).apply { setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8)) })
+        page.addView(c, ui.lp(8))
+        page.addView(ui.hint("Wydajesz najszybciej skanując etykietę przyciskiem skanera na dole ekranu. Lista jest też w arkuszu: zakładki „Sprzęt własny” i „Wydania własne” — osobno od oficjalnej Bazy.").apply { setPadding(ui.dp(4), ui.dp(14), ui.dp(4), 0) })
+        if (keepScroll) scroll.post { scroll.scrollTo(0, y) } else scroll.post { scroll.scrollTo(0, 0) }
+    }
+
+    private fun showOwn(nr: String, keepScroll: Boolean) {
+        val o = Db.ownByNr(nr) ?: run { gone(); return }
+        val y = scroll.scrollY
+        showPage("Sprzęt własny", back = true)
+        val head = ui.card(16)
+        val top = ui.hbox().apply { gravity = Gravity.TOP }
+        val tl = ui.vbox()
+        tl.addView(ui.text(o.nazwa, 20f, Ui.FG, true))
+        tl.addView(TextView(this).apply {
+            text = o.nr + if (o.kategoria.isNotBlank()) "  ·  ${o.kategoria}" else ""
+            textSize = 16f; setTextColor(OWN_OUT_FG); typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD); setPadding(0, ui.dp(4), 0, 0)
+            setTextIsSelectable(true)
+        })
+        top.addView(tl, ui.weight())
+        top.addView(iconBtn(R.drawable.ic_more, "Więcej") { ownMenu(o) })
+        head.addView(top)
+        val badges = ui.hbox().apply { setPadding(0, ui.dp(8), 0, 0) }
+        badges.addView(ownBadge(o))
+        if (Queue.all().any { q -> q.wl != null && Text.code(q.numer) == Text.code(o.nr) }) badges.addView(ui.badge("⏳ czeka na wysłanie", Ui.YELLOW_BG, Ui.ORANGE), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = ui.dp(6) })
+        head.addView(badges)
+        page.addView(head, ui.lp(6))
+
+        // u kogo + najważniejsze przyciski
+        val act = ui.card(14)
+        if (o.out) {
+            act.addView(ui.text("U kogo", 13f, Ui.DIM))
+            act.addView(personLinkText(o.uKogo).apply { setOnClickListener { openPerson(o.uKogo, o.pid) } })
+            if (o.wydano.isNotBlank()) act.addView(ui.hint("od ${Text.date(o.wydano.take(10))}" + (Db.ownHistOf(o.nr).firstOrNull { it.open }?.get("uwagi")?.ifBlank { null }?.let { " · $it" } ?: "")))
+            if (Db.offReason(o.uKogo, o.pid) != null) act.addView(ui.hint("⚠ spoza listy pracowników", Ui.ORANGE))
+            act.addView(ui.button("Oddane — przyjmij zwrot", primary = true) { returnOwn(o) }, ui.lp(12))
+            act.addView(ui.link("Wydaj komuś innemu") { issueOwn(o) }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }, ui.lp(4))
+        } else if (o.wycofany) {
+            act.addView(ui.hint("Wycofany z użycia (zepsuty, zgubiony, oddany). Przywrócisz go w menu ⋮."))
+        } else {
+            if (o.miejsce.isNotBlank()) act.addView(ui.text("📍 ${o.miejsce}", 15f, Ui.FG))
+            act.addView(ui.button("Wydaj pracownikowi", primary = true) { issueOwn(o) }, ui.lp(if (o.miejsce.isNotBlank()) 10 else 0))
+        }
+        page.addView(act, ui.lp(6))
+
+        val c = ui.card(8)
+        fun line(label: String, value: String) {
+            if (value.isBlank()) return
+            if (c.childCount > 0) c.addView(ui.divider())
+            c.addView(ui.row("", value, label, null, null).apply {
+                val mid = getChildAt(0) as LinearLayout
+                val v = mid.getChildAt(0) as TextView; val lb = mid.getChildAt(1); mid.removeAllViews(); mid.addView(lb); mid.addView(v)
+                v.setTextIsSelectable(true)
+            })
+        }
+        if (o.out) line("Miejsce (gdy wróci)", o.miejsce)
+        line("Kod z etykiety", o.kod)
+        line("Nr seryjny", o.serial)
+        line("Opis", o["opis"])
+        line("Notatki", o["notatki"])
+        line("Dodano", Text.date(o["dodano"]))
+        if (c.childCount > 0) page.addView(c, ui.lp(4))
+        page.addView(ui.link("🏷 Etykieta do druku") { labelsDialog(listOf(o)) }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }, ui.lp(4))
+
+        val hist = Db.ownHistOf(o.nr)
+        page.addView(ui.header("Historia wydań" + if (hist.isNotEmpty()) " · ${hist.size}" else ""))
+        val hc = ui.card(6)
+        for ((i, h) in hist.withIndex()) {
+            if (i > 0) hc.addView(ui.divider())
+            val period = Text.date(h.data.take(10)) + " – " + if (h.open) "nadal" else Text.date(h.zwrot.take(10))
+            hc.addView(ui.row("", h.osoba, listOfNotNull(period, h["uwagi"].ifBlank { null }).joinToString("  ·  "), if (h.open) "ma" else null, { openPerson(h.osoba, h.pid) }))
+        }
+        if (hist.isEmpty()) hc.addView(ui.hint("Jeszcze nikomu nie wydany.").apply { setPadding(ui.dp(8), ui.dp(8), 0, ui.dp(8)) })
+        page.addView(hc)
+        if (keepScroll) scroll.post { scroll.scrollTo(0, y) } else scroll.post { scroll.scrollTo(0, 0) }
+    }
+
+    private fun ownMenu(o: Own) {
+        val labels = arrayOf("Edytuj…", "Etykieta do druku", "Kopiuj numer", if (o.wycofany) "Przywróć do użycia" else "Wycofaj (zepsuty, zgubiony…)")
+        AlertDialog.Builder(this).setItems(labels) { _, i ->
+            when (i) {
+                0 -> editOwn(o)
+                1 -> labelsDialog(listOf(o))
+                2 -> { (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("numer", o.nr)); Toaster.show(this, "Skopiowano ${o.nr}") }
+                3 -> if (o.wycofany) Sync.own(this, org.json.JSONObject().put("akcja", "edytuj").put("nr", o.nr).put("set", org.json.JSONObject().put("wycofany", "false")))
+                     else confirm("Wycofać ${o.nr}?", "Zostanie na liście i w historii, ale nie da się go wydać." + if (o.out) "\n\nUwaga: jest wydany (${o.uKogo}) — najpierw przyjmij zwrot." else "") {
+                         if (o.out) Sync.own(this, org.json.JSONObject().put("akcja", "zwrot").put("nr", o.nr))
+                         Sync.own(this, org.json.JSONObject().put("akcja", "edytuj").put("nr", o.nr).put("set", org.json.JSONObject().put("wycofany", "true")))
+                     }
+            }
+        }.show()
+    }
+
+    /** Pole z podpowiedziami pracowników (aktywni z listy + osoby z wykazu). */
+    private fun personField(value: String = ""): AutoCompleteTextView {
+        val names = (Db.persons.filter { it.active }.map { it.nazwa } + Db.people).filter { it.isNotBlank() }.distinctBy { Db.personKey(it) }.sortedBy { Text.norm(it) }
+        return AutoCompleteTextView(this).apply {
+            setText(value); hint = "Nazwisko i imię"; isSingleLine = true; threshold = 1; textSize = 16f; setTextColor(Ui.FG); setHintTextColor(Ui.DIM)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PERSON_NAME or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+            background = ui.rounded(Ui.CARD, 12, Ui.LINE); minHeight = ui.dp(48); setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10))
+            setAdapter(ArrayAdapter(this@MainActivity, android.R.layout.simple_dropdown_item_1line, names))
+        }
+    }
+
+    /** Wydanie: kto bierze (+ opcjonalna uwaga). Działa bez internetu — wyśle się później. */
+    private fun issueOwn(o: Own, person: String? = null) {
+        if (ownNeedsScript()) return
+        if (o.wycofany) { Toaster.show(this, "${o.nr} jest wycofany"); return }
+        val box = ui.vbox(18)
+        box.addView(ui.text(o.nazwa, 16f, Ui.FG, true))
+        box.addView(ui.hint(o.nr + if (o.out) " · teraz u: ${o.uKogo}" else ""))
+        box.addView(ui.text("Kto bierze", 13f, Ui.DIM), ui.lp(12))
+        val who = personField(person.orEmpty())
+        box.addView(who, ui.lp(2))
+        box.addView(ui.text("Uwagi (opcjonalnie)", 13f, Ui.DIM), ui.lp(12))
+        val note = ui.field("np. na konferencję, do piątku")
+        box.addView(note, ui.lp(2))
+        val dlg = AlertDialog.Builder(this).setTitle("Wydaj").setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Wydaj", null).setNegativeButton("Anuluj", null).create()
+        dlg.setOnShowListener {
+            if (person.isNullOrBlank()) { who.requestFocus(); h.postDelayed({ (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(who, 0) }, 150) }
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val name = who.text.toString().trim().replace(Regex("\\s+"), " ")
+                if (name.isEmpty()) { Toaster.show(this, "Wpisz, kto bierze"); return@setOnClickListener }
+                val p = Db.personFor(name)
+                val go = {
+                    val w = org.json.JSONObject().put("akcja", "wydaj").put("nr", o.nr).put("uwagi", note.text.toString().trim())
+                    if (p != null) w.put("pid", p.id).put("osoba", p.nazwa) else w.put("osoba", name)
+                    Sync.own(this, w)
+                    dlg.dismiss(); hideKeyboard()
+                    Toaster.show(this, "Wydano: ${p?.nazwa ?: name}")
+                    render(keepScroll = true)
+                }
+                if (p == null && Db.persons.isNotEmpty()) AlertDialog.Builder(this).setTitle("Spoza listy pracowników")
+                    .setMessage("„$name” nie ma w bazie Pracownicy. Wydać mimo to?").setPositiveButton("Wydaj") { _, _ -> go() }.setNegativeButton("Wróć", null).show()
+                else go()
+            }
+        }
+        dlg.show()
+    }
+
+    private fun returnOwn(o: Own) {
+        if (ownNeedsScript()) return
+        val box = ui.vbox(18)
+        box.addView(ui.hint("${o.nazwa} (${o.nr}) wraca od: ${o.uKogo}", Ui.FG, 15f))
+        box.addView(ui.text("Gdzie odkładasz (opcjonalnie)", 13f, Ui.DIM), ui.lp(12))
+        val place = ui.field("np. szafa w pok. 7.3", o.miejsce)
+        box.addView(place, ui.lp(2))
+        AlertDialog.Builder(this).setTitle("Przyjmij zwrot").setView(box)
+            .setPositiveButton("Oddane") { _, _ ->
+                Sync.own(this, org.json.JSONObject().put("akcja", "zwrot").put("nr", o.nr).put("miejsce", place.text.toString().trim()))
+                Toaster.show(this, "Zwrot zapisany")
+                render(keepScroll = true)
+            }.setNegativeButton("Anuluj", null).show()
+    }
+
+    /** Pola przedmiotu (dodawanie i edycja). */
+    private class OwnForm(val box: LinearLayout, val nr: EditText?, val nazwa: EditText, val kategoria: AutoCompleteTextView, val kod: EditText, val serial: EditText, val miejsce: EditText, val opis: EditText, val notatki: EditText?)
+
+    private fun ownForm(o: Own?, code: String?): OwnForm {
+        val box = ui.vbox(18)
+        fun label(t: String) = box.addView(ui.text(t, 13f, Ui.DIM), ui.lp(10))
+        var nr: EditText? = null
+        if (o == null) {
+            label("Numer (nadaje się sam — możesz wpisać własny)")
+            val f = ui.field("Numer", code?.trim()?.ifBlank { null } ?: Db.nextOwnNr())
+            nr = f
+            val row = ui.hbox()
+            row.addView(f, ui.weight())
+            row.addView(iconBtn(R.drawable.ic_barcode, "Skanuj etykietę") { scanInto(f) })
+            box.addView(row, ui.lp(2))
+            box.addView(ui.hint("Masz już etykietę z innym kodem? Zeskanuj ją tutaj — ten kod będzie numerem."))
+        }
+        label("Nazwa ●")
+        val nazwa = ui.field("np. Przejściówka USB-C → HDMI", o?.nazwa.orEmpty()).apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES }
+        box.addView(nazwa, ui.lp(2))
+        label("Kategoria")
+        val cats = Db.own.map { it.kategoria }.filter { it.isNotBlank() }.distinctBy { Text.norm(it) }.sortedBy { Text.norm(it) }
+        val kategoria = AutoCompleteTextView(this).apply {
+            setText(o?.kategoria.orEmpty()); hint = "np. Przejściówki, Kable, Laptopy"; isSingleLine = true; threshold = 1; textSize = 16f; setTextColor(Ui.FG); setHintTextColor(Ui.DIM)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            background = ui.rounded(Ui.CARD, 12, Ui.LINE); minHeight = ui.dp(48); setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10))
+            setAdapter(ArrayAdapter(this@MainActivity, android.R.layout.simple_dropdown_item_1line, cats))
+        }
+        box.addView(kategoria, ui.lp(2))
+        if (cats.isNotEmpty() && o == null) {
+            val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (cName in cats.take(8)) chips.addView(ui.chip(cName, false, check = false) { kategoria.setText(cName); kategoria.dismissDropDown() }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = ui.dp(6) })
+            box.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) }, ui.lp(6))
+        }
+        val kod = ui.field("Kod z innej etykiety (opcjonalnie)", o?.kod.orEmpty())
+        if (o != null) {
+            label("Kod z etykiety (gdy inny niż numer)")
+            val row = ui.hbox(); row.addView(kod, ui.weight()); row.addView(iconBtn(R.drawable.ic_barcode, "Skanuj etykietę") { scanInto(kod) })
+            box.addView(row, ui.lp(2))
+        }
+        label("Nr seryjny")
+        val serial = ui.field("opcjonalnie", o?.serial.orEmpty())
+        val srow = ui.hbox(); srow.addView(serial, ui.weight()); srow.addView(iconBtn(R.drawable.ic_barcode, "Skanuj nr seryjny") { scanInto(serial) })
+        box.addView(srow, ui.lp(2))
+        label("Miejsce (gdzie leży, gdy nie wydany)")
+        val miejsce = ui.field("np. szafa w pok. 7.3", o?.miejsce.orEmpty())
+        box.addView(miejsce, ui.lp(2))
+        label("Opis")
+        val opis = ui.field("opcjonalnie", o?.get("opis").orEmpty(), lines = 2)
+        box.addView(opis, ui.lp(2))
+        var notatki: EditText? = null
+        if (o != null) { label("Notatki"); notatki = ui.field("opcjonalnie", o["notatki"], lines = 2); box.addView(notatki, ui.lp(2)) }
+        return OwnForm(box, nr, nazwa, kategoria, kod, serial, miejsce, opis, notatki)
+    }
+
+    private fun scanInto(f: EditText) {
+        val opts = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_ALL_FORMATS).enableAutoZoom().build()
+        try { GmsBarcodeScanning.getClient(this, opts).startScan().addOnSuccessListener { bc -> f.setText((bc.rawValue ?: "").trim()) } } catch (_: Throwable) { Toaster.show(this, "Skaner niedostępny") }
+    }
+
+    private fun addOwn(code: String?) {
+        if (ownNeedsScript()) return
+        val form = ownForm(null, code)
+        val dlg = AlertDialog.Builder(this).setTitle("Nowy sprzęt własny").setView(ScrollView(this).apply { addView(form.box) })
+            .setPositiveButton("Dodaj", null).setNegativeButton("Anuluj", null).create()
+        dlg.setOnShowListener {
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val nr = form.nr!!.text.toString().trim().replace(Regex("\\s+"), " ")
+                val nazwa = form.nazwa.text.toString().trim()
+                when {
+                    nr.isEmpty() -> { Toaster.show(this, "Wpisz numer"); return@setOnClickListener }
+                    nazwa.isEmpty() -> { Toaster.show(this, "Wpisz nazwę"); return@setOnClickListener }
+                    Db.ownTaken(nr) -> { Toaster.show(this, "Numer $nr jest już zajęty"); return@setOnClickListener }
+                    Db.findCode(nr).exact.isNotEmpty() -> { Toaster.show(this, "$nr to numer z oficjalnej Bazy — wybierz inny"); return@setOnClickListener }
+                }
+                Sync.own(this, org.json.JSONObject().put("akcja", "dodaj").put("nr", nr).put("nazwa", nazwa)
+                    .put("kategoria", form.kategoria.text.toString().trim()).put("serial", form.serial.text.toString().trim())
+                    .put("miejsce", form.miejsce.text.toString().trim()).put("opis", form.opis.text.toString().trim()))
+                dlg.dismiss(); hideKeyboard()
+                Toaster.show(this, "Dodano $nr")
+                setQuery("")
+                openOwn(nr)
+            }
+        }
+        dlg.show()
+    }
+
+    private fun editOwn(o: Own) {
+        if (ownNeedsScript()) return
+        val form = ownForm(o, null)
+        val dlg = AlertDialog.Builder(this).setTitle("Edytuj ${o.nr}").setView(ScrollView(this).apply { addView(form.box) })
+            .setPositiveButton("Zapisz", null).setNegativeButton("Anuluj", null).create()
+        dlg.setOnShowListener {
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val vals = mapOf("nazwa" to form.nazwa, "kategoria" to form.kategoria, "kod" to form.kod, "serial" to form.serial, "miejsce" to form.miejsce, "opis" to form.opis, "notatki" to form.notatki!!)
+                    .mapValues { it.value.text.toString().trim() }
+                if (vals["nazwa"].isNullOrEmpty()) { Toaster.show(this, "Nazwa nie może być pusta"); return@setOnClickListener }
+                val kod = vals["kod"].orEmpty()
+                if (kod.isNotEmpty() && Text.code(kod) != Text.code(o.nr) && Db.ownTaken(kod, except = o)) { Toaster.show(this, "Kod $kod ma już inny przedmiot"); return@setOnClickListener }
+                val set = org.json.JSONObject()
+                vals.forEach { (k, v) -> if (v != o[k]) set.put(k, v) }
+                if (set.length() > 0) Sync.own(this, org.json.JSONObject().put("akcja", "edytuj").put("nr", o.nr).put("set", set))
+                dlg.dismiss(); hideKeyboard()
+                render(keepScroll = true)
+            }
+        }
+        dlg.show()
+    }
+
+    /** Wybór przedmiotów i rodzaju kodu → PDF A4 (naklejki 3 × 8, 70 × 37 mm) → podgląd / druk / udostępnienie. */
+    private fun labelsDialog(only: List<Own>?) {
+        val items = only ?: Db.own.filter { !it.wycofany }.sortedBy { Db.ownSortKey(it.nr) }
+        if (items.isEmpty()) { Toaster.show(this, "Nie ma czego drukować — dodaj sprzęt"); return }
+        val picked = LinkedHashSet(items.map { it.nr })
+        var kind = Labels.Kind.QR
+        val box = ui.vbox(18)
+        val kindBox = ui.vbox()
+        fun drawKind() { kindBox.removeAllViews(); kindBox.addView(ui.segmented(Labels.Kind.values().map { it.label }, kind.ordinal) { i -> kind = Labels.Kind.values()[i]; drawKind() }) }
+        drawKind()
+        box.addView(kindBox)
+        box.addView(ui.text("Pomiń naklejki już zużyte na arkuszu", 13f, Ui.DIM), ui.lp(12))
+        val skip = ui.field("0", "0").apply { inputType = InputType.TYPE_CLASS_NUMBER }
+        box.addView(skip, ui.lp(2))
+        val info = ui.hint("")
+        if (only == null) {
+            box.addView(ui.text("Przedmioty", 13f, Ui.DIM), ui.lp(12))
+            val checks = ui.vbox()
+            for (o in items) checks.addView(android.widget.CheckBox(this).apply {
+                text = "${o.nr} — ${o.nazwa}"; isChecked = true; textSize = 14f; setTextColor(Ui.FG)
+                setOnCheckedChangeListener { _, on -> if (on) picked += o.nr else picked -= o.nr; info.text = "Zaznaczono: ${picked.size}" }
+            })
+            box.addView(ui.hbox().apply {
+                addView(ui.link("Wszystkie") { for (i in 0 until checks.childCount) (checks.getChildAt(i) as android.widget.CheckBox).isChecked = true })
+                addView(ui.link("Żadne") { for (i in 0 until checks.childCount) (checks.getChildAt(i) as android.widget.CheckBox).isChecked = false }, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = ui.dp(16) })
+            })
+            box.addView(checks)
+            info.text = "Zaznaczono: ${picked.size}"
+            box.addView(info)
+        }
+        box.addView(ui.hint("Arkusz A4 z naklejkami 3 × 8 (70 × 37 mm). PDF otworzy się w przeglądarce PDF — stamtąd wydrukujesz albo wyślesz na komputer. Drukuj w skali 100% (bez dopasowania).").apply { setPadding(0, ui.dp(10), 0, 0) })
+        AlertDialog.Builder(this).setTitle("Etykiety do druku").setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Utwórz PDF") { _, _ ->
+                val sel = items.filter { it.nr in picked }
+                if (sel.isEmpty()) { Toaster.show(this, "Nic nie zaznaczono"); return@setPositiveButton }
+                try {
+                    val f = Labels.pdf(this, sel, kind, skip.text.toString().toIntOrNull() ?: 0)
+                    val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.updates", f)
+                    val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/pdf").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    val send = Intent(Intent.ACTION_SEND).setType("application/pdf").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    try { startActivity(view) } catch (_: ActivityNotFoundException) { launch(Intent.createChooser(send, "Etykiety (PDF)")) }
+                } catch (t: Throwable) { Toaster.show(this, "Nie udało się utworzyć PDF: ${t.message ?: t.javaClass.simpleName}") }
+            }.setNegativeButton("Anuluj", null).show()
+    }
+
+    /** Z profilu osoby: skan etykiety → wydanie tej osobie. */
+    private fun scanIssueTo(name: String) {
+        if (ownNeedsScript()) return
+        val opts = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_ALL_FORMATS).enableAutoZoom().build()
+        try {
+            GmsBarcodeScanning.getClient(this, opts).startScan().addOnSuccessListener { bc ->
+                val code = (bc.rawValue ?: "").trim()
+                val o = Db.ownByCode(code)
+                if (o == null) { Toaster.show(this, "„$code” nie jest w sprzęcie własnym"); return@addOnSuccessListener }
+                issueOwn(o, name)
+            }
+        } catch (_: Throwable) { Toaster.show(this, "Skaner niedostępny") }
+    }
+
+    /** Sekcja w profilu osoby: sprzęt własny, który teraz ma. */
+    private fun ownSection(pr: Profile) {
+        if (pr.ownHeld.isEmpty() && Db.own.isEmpty()) return
+        page.addView(ui.header("Sprzęt własny" + if (pr.ownHeld.isNotEmpty()) " · ${pr.ownHeld.size}" else ""))
+        val c = ui.card(6)
+        for ((i, o) in pr.ownHeld.withIndex()) {
+            if (i > 0) c.addView(ui.divider())
+            val r = ownRow(o, showHolder = false)
+            r.addView(ui.link("Oddał") { returnOwn(o) })
+            c.addView(r)
+        }
+        if (pr.ownHeld.isEmpty()) c.addView(ui.hint("Nic nie ma.").apply { setPadding(ui.dp(8), ui.dp(8), 0, ui.dp(4)) })
+        c.addView(ui.link("+ Wydaj tej osobie (skanuj etykietę)") { scanIssueTo(pr.person?.nazwa ?: pr.name) }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL })
+        page.addView(c)
+    }
+
+    /** Nad wynikami wyszukiwania: pasujący sprzęt własny (osobno od Bazy). */
+    private fun ownMatches(q: String) {
+        val m = Db.findOwn(q)
+        if (m.isEmpty()) return
+        val c = ui.card(6)
+        c.addView(ui.text("Sprzęt własny · ${m.size}", 13f, OWN_OUT_FG, true).apply { setPadding(ui.dp(8), ui.dp(4), 0, ui.dp(2)) })
+        for (o in m.take(5)) { c.addView(ui.divider()); c.addView(ownRow(o)) }
+        if (m.size > 5) c.addView(ui.link("Wszystkie (${m.size}) ›") { closeAll(); push(Scr.Ow(2)) })
+        listHeader.addView(c, ui.lp(4))
     }
 
     // ---------- pomocnicze ----------

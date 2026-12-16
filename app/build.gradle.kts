@@ -56,6 +56,8 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     // skaner kodów Google (bez uprawnienia do aparatu)
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+    // kody QR i kreskowe na etykiety sprzętu własnego (tylko generowanie, bez sieci)
+    implementation("com.google.zxing:core:3.5.3")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.13")

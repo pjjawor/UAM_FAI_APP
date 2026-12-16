@@ -3,4 +3,6 @@
     <cache-path name="update" path="update/" />
     <!-- zdjęcie z aparatu (zanim aplikacja je skompresuje) -->
     <cache-path name="foto" path="foto/" />
+    <!-- etykiety sprzętu własnego (PDF do druku) -->
+    <cache-path name="etykiety" path="etykiety/" />
 </paths>

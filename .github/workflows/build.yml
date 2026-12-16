@@ -64,6 +64,15 @@ jobs:
         continue-on-error: true
         run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
 
+      - name: Upload previews (every branch)
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: previews
+          path: app/build/previews/*.png
+          if-no-files-found: ignore
+
       - name: Publish previews to branch "previews"
         if: always() && github.ref == 'refs/heads/main'
         continue-on-error: true

@@ -21,6 +21,10 @@ Dane są w prywatnym arkuszu Google właściciela; aplikacja łączy się z nim 
 - **Wypożyczenia studentom** (Listy → Inne listy, albo ⋮ na karcie przedmiotu): umowa użyczenia wypełniana danymi
   sprzętu z bazy i danymi studenta; dokument i PDF tworzy arkusz z szablonu (skrypt v6). PESEL i adres trafiają tylko
   do arkusza — telefon ich nie zapisuje. Lista aktywne / po terminie / zwrócone, karta umowy z PDF, oznaczanie zwrotu.
+- **Sprzęt własny** (skrypt v7): własna ewidencja drobnego sprzętu spoza wykazu (przejściówki, kable, część laptopów),
+  osobno od Bazy. Własne numery (przedrostek z Ustawień arkusza, np. „WPiK-1”), etykiety z kodem QR albo kreskowym
+  (PDF A4, naklejki 3 × 8, 70 × 37 mm). Skan etykiety otwiera kartę: „Wydaj pracownikowi” / „Oddane — przyjmij zwrot”,
+  historia wydań, sprzęt własny w profilu osoby. Działa też bez internetu (zmiany czekają w kolejce).
 - **Aktualizacje z aplikacji**: przy starcie (co najwyżej raz na 6 h) aplikacja sprawdza wydanie „latest”;
   gdy jest nowsza wersja, pokazuje komunikat, pobiera APK (z kontrolą SHA-256) i otwiera instalator Androida.
   Za pierwszym razem Android prosi o zgodę „Zezwalaj z tego źródła”. Ręcznie: Ustawienia → Sprawdź aktualizacje.
