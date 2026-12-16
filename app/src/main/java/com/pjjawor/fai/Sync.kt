@@ -115,6 +115,18 @@ object Sync {
         }
     }
 
+    /**
+     * Sprzęt własny: dodanie, edycja, wydanie, zwrot — od razu w telefonie, potem do arkusza (działa też bez internetu).
+     * [wl] = {akcja, nr, …} jak w skrypcie (wlOp_).
+     */
+    fun own(ctx: Context, wl: JSONObject) {
+        val op = Op(UUID.randomUUID().toString(), wl.optString("nr"), emptyMap(), wl = wl)
+        Queue.add(op)
+        Db.applyLocal(op)
+        changed()
+        flushAsync(ctx)
+    }
+
     /** Zwrot wypożyczenia studentowi (albo cofnięcie zwrotu) — jak zwrot rewersu. */
     fun returnUmowa(ctx: Context, u: Umowa, undo: Boolean = false) {
         val op = Op(UUID.randomUUID().toString(), u.numer, emptyMap(), zwrot = u.nr, cofnij = undo, umowa = true)
@@ -240,7 +252,8 @@ object Sync {
     /** Wysyła kolejkę partiami. Odrzucone zmiany usuwa z kolejki i zgłasza (arkusz ma wtedy rację). */
     @Synchronized fun flush(ctx: Context) {
         while (true) {
-            val batch = Queue.all().take(40)
+            // sprzęt własny czeka w telefonie, dopóki arkusz nie ma skryptu w wersji 7
+            val batch = Queue.all().filter { it.wl == null || Db.script !in 1..6 }.take(40)
             if (batch.isEmpty()) return
             val body = JSONObject().put("key", Prefs.key(ctx)).put("ops", JSONArray().apply { batch.forEach { put(it.toJson(Prefs.device(ctx))) } })
             val res = JSONObject(post(ctx, body.toString()))
@@ -256,6 +269,7 @@ object Sync {
                     r.optJSONArray("row")?.let { Db.applyServerRow(it) }
                     r.optJSONObject("loan")?.let { Db.applyServerLoan(it); loans = true }
                     r.optJSONObject("umowa")?.let { Db.applyServerUmowa(it); loans = true }
+                    r.optJSONObject("wl")?.let { Db.applyServerOwn(it); loans = true }
                 }
                 else synchronized(rejected) { rejected += (batch.firstOrNull { it.id == id }?.numer ?: "") + ": " + r.optString("error") }
             }

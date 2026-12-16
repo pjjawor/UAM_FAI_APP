@@ -64,16 +64,18 @@ jobs:
         continue-on-error: true
         run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
 
-      - name: Publish previews to branch "previews"
-        if: always() && github.ref == 'refs/heads/main'
+      # podglądy ekranów: z main → gałąź „previews”, z innych gałęzi → „previews-test” (do sprawdzenia przed scaleniem)
+      - name: Publish previews to branch "previews" / "previews-test"
+        if: always()
         continue-on-error: true
         run: |
           if ls app/build/previews/*.png >/dev/null 2>&1; then
+            PB=previews; [ "$GITHUB_REF" = "refs/heads/main" ] || PB=previews-test
             rm -rf /tmp/pv && mkdir /tmp/pv && cp app/build/previews/*.png /tmp/pv/
             cd /tmp/pv
-            git init -q -b previews
+            git init -q -b "$PB"
             git config user.name "github-actions"
             git config user.email "actions@users.noreply.github.com"
-            git add . && git commit -q -m "Podglądy ekranów dla ${GITHUB_SHA::7}"
-            git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" previews
+            git add . && git commit -q -m "Podglądy ekranów dla ${GITHUB_SHA::7} (${GITHUB_REF_NAME})"
+            git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" "$PB"
           fi

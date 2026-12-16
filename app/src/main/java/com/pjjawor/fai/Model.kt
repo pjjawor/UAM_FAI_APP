@@ -116,6 +116,13 @@ object Db {
         private set
     var umowaStan = ""
         private set
+    /** Sprzęt własny — własna ewidencja spoza wykazu (zakładki „Sprzęt własny” i „Wydania własne”; od wersji 7 skryptu). */
+    var own: List<Own> = emptyList()
+        private set
+    var ownHist: List<OwnHist> = emptyList()
+        private set
+    var ownPrefix = "WPiK-"
+        private set
     /** „Ja” z Ustawień arkusza (do podpowiedzi przy własnym podpisie). */
     var ja = ""
         private set
@@ -177,6 +184,9 @@ object Db {
         umowaMiesiace = o.optInt("umowaMiesiace", 3)
         umowaWyposazenie = o.optString("umowaWyposazenie", "z oprogramowaniem i zasilaczem")
         umowaStan = o.optString("umowaStan", "")
+        own = table(o, "wlCols", "wl").filter { it["nr"].orEmpty().isNotBlank() }.map { Own(HashMap(it)) }
+        ownHist = table(o, "whCols", "wh").filter { it["nr"].orEmpty().isNotBlank() }.map { OwnHist(HashMap(it)) }
+        ownPrefix = o.optString("wlPrefiks", "WPiK-")
         places = (o.optJSONArray("places")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList()).let { (it + list.map { x -> x.miejsce }).filter { s -> s.isNotBlank() }.distinct().sortedBy { s -> Text.norm(s) } }
         if (save != null) {
             o.put("syncedAt", System.currentTimeMillis())
@@ -205,6 +215,7 @@ object Db {
 
     fun setLoans(list: List<Loan>) { loans = list }
     fun setUmowy(list: List<Umowa>) { umowy = list }
+    fun setOwn(list: List<Own>, hist: List<OwnHist> = emptyList()) { own = list; ownHist = hist }
 
     private fun cellText(v: Any?): String = when (v) {
         null, JSONObject.NULL -> ""
@@ -263,7 +274,8 @@ object Db {
         val incoming = items.filter { it.status == Status.MOVE && mine(it["doKogo"]) }.sortedBy { Text.norm(it.nazwa) }
         val pl = loans.filter { (p != null && it.pid == p.id) || mine(it.osoba) }
         val loansSorted = pl.filter { !it.returned }.sortedBy { it.zwrotPlan } + pl.filter { it.returned }.sortedByDescending { it.data }
-        return Profile(p, name, own, incoming, loansSorted)
+        val held = this.own.filter { it.out && ((p != null && it.pid.isNotBlank() && it.pid == p.id) || mine(it.uKogo)) }.sortedByDescending { it.wydano }
+        return Profile(p, name, own, incoming, loansSorted, held)
     }
 
     /** Czy nazwisko (z pidem) jest spoza listy pracowników: null = jest na liście (albo baza Pracownicy jeszcze pusta). */
@@ -332,8 +344,97 @@ object Db {
         if (ex != null) { ex.f.clear(); ex.f.putAll(m) } else umowy = umowy + Umowa(m)
     }
 
+    // ---------- sprzęt własny ----------
+
+    fun ownByNr(nr: String) = Text.code(nr).let { c -> if (c.isEmpty()) null else own.firstOrNull { Text.code(it.nr) == c } }
+
+    /** Przedmiot po zeskanowanym / wpisanym kodzie: własny numer albo kod z etykiety. */
+    fun ownByCode(q: String): Own? {
+        val c = Text.code(q)
+        if (c.isEmpty()) return null
+        return own.firstOrNull { Text.code(it.nr) == c } ?: own.firstOrNull { it.kod.isNotBlank() && Text.code(it.kod) == c }
+    }
+
+    /** Wyszukiwanie: numer / kod (fragment) albo słowa z nazwy, kategorii, opisu, osoby. */
+    fun findOwn(q: String): List<Own> {
+        val c = Text.code(q)
+        val words = Text.norm(q).split(' ').filter { it.isNotEmpty() }
+        if (c.isEmpty() && words.isEmpty()) return emptyList()
+        return own.filter { o ->
+            (c.length >= 2 && (Text.code(o.nr).contains(c) || Text.code(o.kod).contains(c) || (o.serial.isNotBlank() && Text.code(o.serial) == c))) ||
+                (words.isNotEmpty() && Text.norm(listOf(o.nazwa, o.kategoria, o["opis"], o.uKogo, o.nr).joinToString(" ")).let { n -> words.all { n.contains(it) } })
+        }.sortedWith(compareBy({ it.wycofany }, { ownSortKey(it.nr) }))
+    }
+
+    /** Historia wydań przedmiotu, najnowsze na górze. */
+    fun ownHistOf(nr: String) = ownHist.filter { Text.code(it.nr) == Text.code(nr) }.sortedByDescending { it.data }
+
+    /** Kolejność numerów: WPiK-2 przed WPiK-10. */
+    fun ownSortKey(nr: String): String = Regex("\\d+").replace(Text.code(nr)) { m -> m.value.padStart(8, '0') }
+
+    /** Kolejny wolny numer z przedrostkiem z Ustawień arkusza (WPiK-1, WPiK-2…). */
+    fun nextOwnNr(): String {
+        val p = Text.code(ownPrefix)
+        var max = 0
+        var width = 1
+        for (o in own) {
+            val c = Text.code(o.nr)
+            if (!c.startsWith(p)) continue
+            val tail = c.substring(p.length)
+            if (tail.isEmpty() || !tail.all { it.isDigit() }) continue
+            max = maxOf(max, tail.toIntOrNull() ?: 0)
+            if (tail.startsWith("0")) width = maxOf(width, tail.length)
+        }
+        return ownPrefix + (max + 1).toString().padStart(width, '0')
+    }
+
+    /** Czy numer albo kod zajmuje już inny przedmiot (poza [except]). */
+    fun ownTaken(code: String, except: Own? = null): Boolean {
+        val c = Text.code(code)
+        return c.isNotEmpty() && own.any { it !== except && (Text.code(it.nr) == c || (it.kod.isNotBlank() && Text.code(it.kod) == c)) }
+    }
+
+    fun applyServerOwn(o: JSONObject) {
+        val m = HashMap<String, String>()
+        o.keys().forEach { k -> m[k] = cellText(o.opt(k)) }
+        val nr = m["nr"].orEmpty()
+        if (nr.isBlank()) return
+        val ex = ownByNr(nr)
+        if (ex != null) { ex.f.clear(); ex.f.putAll(m) } else own = own + Own(m)
+    }
+
+    private fun applyLocalOwn(op: Op, w: JSONObject) {
+        val nr = w.optString("nr")
+        val now = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT).format(java.util.Date(op.at))
+        when (w.optString("akcja")) {
+            "dodaj" -> if (ownByNr(nr) == null && nr.isNotBlank()) {
+                val m = HashMap<String, String>()
+                for (k in listOf("nazwa", "kategoria", "kod", "serial", "opis", "miejsce")) m[k] = w.optString(k).trim()
+                m["nr"] = nr; m["wycofany"] = "false"
+                own = own + Own(m)
+            }
+            "wydaj" -> ownByCode(nr)?.let { o ->
+                val p = personById(w.optString("pid")) ?: personFor(w.optString("osoba"))
+                val name = p?.nazwa ?: w.optString("osoba").trim()
+                ownHist.filter { Text.code(it.nr) == Text.code(o.nr) && it.open }.forEach { h -> h.f["zwrot"] = now }
+                o.f["uKogo"] = name; o.f["pid"] = p?.id.orEmpty(); o.f["wydano"] = now.take(10)
+                ownHist = ownHist + OwnHist(hashMapOf("data" to now, "nr" to o.nr, "nazwa" to o.nazwa, "osoba" to name, "pid" to p?.id.orEmpty(), "zwrot" to "", "uwagi" to w.optString("uwagi"), "zrodlo" to "aplikacja"))
+            }
+            "zwrot" -> ownByCode(nr)?.let { o ->
+                ownHist.filter { Text.code(it.nr) == Text.code(o.nr) && it.open }.forEach { h -> h.f["zwrot"] = now }
+                o.f["uKogo"] = ""; o.f["pid"] = ""; o.f["wydano"] = ""
+                w.optString("miejsce").trim().let { m -> if (m.isNotEmpty()) o.f["miejsce"] = m }
+            }
+            "edytuj" -> ownByCode(nr)?.let { o ->
+                val set = w.optJSONObject("set") ?: return
+                set.keys().forEach { k -> o.f[k] = set.opt(k).toString() }
+            }
+        }
+    }
+
     /** Zmiana lokalna (od razu widoczna), zanim serwer ją potwierdzi. */
     fun applyLocal(op: Op) {
+        if (op.wl != null) { applyLocalOwn(op, op.wl); return }
         if (op.zwrot != null) {
             (if (op.umowa) umowaByNr(op.zwrot)?.f else loanByNr(op.zwrot)?.f)?.let { f ->
                 f["zwrocono"] = (!op.cofnij).toString()
@@ -430,10 +531,13 @@ class Op(val id: String, val numer: String, val set: Map<String, String>, val co
          /** Zwrot rewersu o tym numerze (albo cofnięcie zwrotu). */
          val zwrot: String? = null, val cofnij: Boolean = false,
          /** [zwrot] dotyczy umowy użyczenia (wypożyczenie studentowi), nie rewersu. */
-         val umowa: Boolean = false) {
+         val umowa: Boolean = false,
+         /** Sprzęt własny: {akcja: dodaj | edytuj | wydaj | zwrot, nr, …}. */
+         val wl: JSONObject? = null) {
     fun toJson(dev: String): JSONObject = JSONObject().apply {
         put("id", id); put("numer", numer); put("dev", dev); put("at", at)
-        if (zwrot != null) put(if (umowa) "umowaZwrot" else "zwrot", JSONObject().put("nr", zwrot).put("cofnij", cofnij))
+        if (wl != null) put("wl", wl)
+        else if (zwrot != null) put(if (umowa) "umowaZwrot" else "zwrot", JSONObject().put("nr", zwrot).put("cofnij", cofnij))
         else if (add != null) put("add", JSONObject(add as Map<*, *>).put("numer", numer))
         else put("set", JSONObject().apply { set.forEach { (k, v) -> if (k == "zrealizujZM") put(k, v == "true") else put(k, v) } })
         if (confirmFixed) put("confirmFixed", true)
@@ -446,7 +550,7 @@ class Op(val id: String, val numer: String, val set: Map<String, String>, val co
             val add = o.optJSONObject("add")?.let { a -> HashMap<String, String>().also { m -> a.keys().forEach { k -> m[k] = a.opt(k).toString() } } }
             val uz = o.optJSONObject("umowaZwrot")
             val z = o.optJSONObject("zwrot") ?: uz
-            return Op(o.getString("id"), o.getString("numer"), set, o.optBoolean("confirmFixed"), add, o.optLong("at"), z?.optString("nr"), z?.optBoolean("cofnij") ?: false, uz != null)
+            return Op(o.getString("id"), o.getString("numer"), set, o.optBoolean("confirmFixed"), add, o.optLong("at"), z?.optString("nr"), z?.optBoolean("cofnij") ?: false, uz != null, o.optJSONObject("wl"))
         }
     }
 }
@@ -499,7 +603,9 @@ const val OFF_UNLINKED = "nie powiązano"
 class OffPerson(val key: String, val name: String, val reason: String, val items: List<Item>, val loans: List<Loan>)
 
 /** Profil osoby: dane (jeśli jest w bazie Pracownicy), sprzęt na stanie, sprzęt przekazywany do niej, rewersy. */
-class Profile(val person: Person?, val name: String, val own: List<Item>, val incoming: List<Item>, val loans: List<Loan>)
+class Profile(val person: Person?, val name: String, val own: List<Item>, val incoming: List<Item>, val loans: List<Loan>,
+              /** Sprzęt własny, który ta osoba teraz ma. */
+              val ownHeld: List<Own> = emptyList())
 
 /** Rewers (wiersz zakładki „Rewersy”). */
 class Loan(val f: MutableMap<String, String>) {
@@ -549,4 +655,33 @@ fun peselOk(p: String): Boolean {
     val w = intArrayOf(1, 3, 7, 9, 1, 3, 7, 9, 1, 3)
     val sum = (0 until 10).sumOf { w[it] * (s[it] - '0') }
     return (10 - sum % 10) % 10 == s[10] - '0'
+}
+
+/** Przedmiot z własnej ewidencji (wiersz zakładki „Sprzęt własny”) — spoza wykazu środków. */
+class Own(val f: MutableMap<String, String>) {
+    operator fun get(k: String) = f[k].orEmpty()
+    val nr get() = this["nr"]
+    val nazwa get() = this["nazwa"]
+    val kategoria get() = this["kategoria"]
+    val kod get() = this["kod"]
+    val serial get() = this["serial"]
+    val miejsce get() = this["miejsce"]
+    val uKogo get() = this["uKogo"]
+    val pid get() = this["pid"]
+    val wydano get() = this["wydano"]
+    val wycofany get() = this["wycofany"] == "true"
+    /** Wydany komuś (jest wpis „U kogo”). */
+    val out get() = uKogo.isNotBlank()
+}
+
+/** Wpis historii wydań sprzętu własnego (zakładka „Wydania własne”). */
+class OwnHist(val f: MutableMap<String, String>) {
+    operator fun get(k: String) = f[k].orEmpty()
+    val nr get() = this["nr"]
+    val osoba get() = this["osoba"]
+    val pid get() = this["pid"]
+    val data get() = this["data"]
+    val zwrot get() = this["zwrot"]
+    /** Jeszcze nie oddany. */
+    val open get() = zwrot.isBlank()
 }
