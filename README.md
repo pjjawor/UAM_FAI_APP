@@ -21,6 +21,10 @@ Dane są w prywatnym arkuszu Google właściciela; aplikacja łączy się z nim 
 - **Wypożyczenia studentom** (Listy → Inne listy, albo ⋮ na karcie przedmiotu): umowa użyczenia wypełniana danymi
   sprzętu z bazy i danymi studenta; dokument i PDF tworzy arkusz z szablonu (skrypt v6). PESEL i adres trafiają tylko
   do arkusza — telefon ich nie zapisuje. Lista aktywne / po terminie / zwrócone, karta umowy z PDF, oznaczanie zwrotu.
+  Od skryptu v8: na karcie przedmiotu (po zeskanowaniu) sekcja „Wypożyczenia” z „Wystaw rewers” i „Wypożycz studentowi”;
+  można od razu wpisać dane w telefonie albo tylko oznaczyć sprzęt do wypożyczenia i uzupełnić dane w arkuszu
+  (wiersz „DO UZUPEŁNIENIA” w zakładce „Wypożyczenia”, potem FAI → Umowa użyczenia: utwórz). Oznaczać można też w arkuszu,
+  wpisując numer środka w nowym wierszu tej zakładki.
 - **Sprzęt własny** (skrypt v7): własna ewidencja drobnego sprzętu spoza wykazu (przejściówki, kable, część laptopów),
   osobno od Bazy. Własne numery (przedrostek z Ustawień arkusza, np. „WPiK-1”), etykiety z kodem QR albo kreskowym
   (PDF A4, naklejki 3 × 8, 70 × 37 mm). Skan etykiety otwiera kartę: „Wydaj pracownikowi” / „Oddane — przyjmij zwrot”,
