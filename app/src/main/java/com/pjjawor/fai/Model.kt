@@ -180,7 +180,7 @@ object Db {
         mailTresc = o.optString("mailTresc", "")
         setPersons(table(o, "pracCols", "pracownicy").map { Person(it) })
         loans = table(o, "rewersyCols", "rewersy").filter { it["nr"].orEmpty().isNotBlank() }.map { Loan(HashMap(it)) }
-        umowy = table(o, "umowyCols", "umowy").filter { it["nr"].orEmpty().isNotBlank() }.map { Umowa(HashMap(it)) }
+        umowy = table(o, "umowyCols", "umowy").filter { it["nr"].orEmpty().isNotBlank() || it["numer"].orEmpty().isNotBlank() }.map { Umowa(HashMap(it)) }
         umowaMiesiace = o.optInt("umowaMiesiace", 3)
         umowaWyposazenie = o.optString("umowaWyposazenie", "z oprogramowaniem i zasilaczem")
         umowaStan = o.optString("umowaStan", "")
@@ -332,14 +332,20 @@ object Db {
         if (ex != null) { ex.f.clear(); ex.f.putAll(m) } else loans = loans + Loan(m)
     }
 
-    fun umowyOf(numer: String) = umowy.filter { Text.code(it.numer) == Text.code(numer) }.sortedByDescending { it.data }
-    fun umowaByNr(nr: String) = umowy.firstOrNull { it.nr == nr }
+    /** Umowy tego sprzętu, najnowsze pierwsze; oznaczenie do wypożyczenia (bez umowy) na początku. */
+    fun umowyOf(numer: String) = umowy.filter { Text.code(it.numer) == Text.code(numer) }.sortedWith(compareByDescending<Umowa> { it.pending }.thenByDescending { it.data })
+    fun umowaByNr(nr: String) = if (nr.isBlank()) null else umowy.firstOrNull { it.nr == nr }
+    /** Oznaczenie do wypożyczenia studentowi (wiersz „Wypożyczeń” bez numeru umowy) albo null. */
+    fun umowaPending(numer: String) = umowy.firstOrNull { it.pending && Text.code(it.numer) == Text.code(numer) }
 
     fun applyServerUmowa(o: JSONObject) {
         val m = HashMap<String, String>()
         o.keys().forEach { k -> m[k] = cellText(o.opt(k)) }
         val nr = m["nr"].orEmpty()
-        if (nr.isBlank()) return
+        val numer = m["numer"].orEmpty()
+        // oznaczenie do wypożyczenia: bez numeru umowy, jedno na sprzęt; umowa na ten sprzęt je zastępuje
+        if (numer.isNotBlank()) umowy = umowy.filterNot { it.pending && Text.code(it.numer) == Text.code(numer) }
+        if (nr.isBlank()) { if (numer.isNotBlank() && m["usunieto"] != "true") umowy = umowy + Umowa(m); return }
         val ex = umowaByNr(nr)
         if (ex != null) { ex.f.clear(); ex.f.putAll(m) } else umowy = umowy + Umowa(m)
     }
@@ -435,6 +441,15 @@ object Db {
     /** Zmiana lokalna (od razu widoczna), zanim serwer ją potwierdzi. */
     fun applyLocal(op: Op) {
         if (op.wl != null) { applyLocalOwn(op, op.wl); return }
+        if (op.oznacz != null) {
+            if (op.cofnij) umowy = umowy.filterNot { it.pending && Text.code(it.numer) == Text.code(op.numer) }
+            else if (umowaPending(op.numer) == null) {
+                val it = byNumer(op.numer)
+                umowy = umowy + Umowa(hashMapOf("nr" to "", "numer" to (it?.numer ?: op.numer), "nazwa" to it?.nazwa.orEmpty(), "serial" to it?.get("serial").orEmpty(),
+                    "wartosc" to it?.get("wartosc").orEmpty(), "wyposazenie" to umowaWyposazenie, "zwrocono" to "false"))
+            }
+            return
+        }
         if (op.zwrot != null) {
             (if (op.umowa) umowaByNr(op.zwrot)?.f else loanByNr(op.zwrot)?.f)?.let { f ->
                 f["zwrocono"] = (!op.cofnij).toString()
@@ -533,10 +548,13 @@ class Op(val id: String, val numer: String, val set: Map<String, String>, val co
          /** [zwrot] dotyczy umowy użyczenia (wypożyczenie studentowi), nie rewersu. */
          val umowa: Boolean = false,
          /** Sprzęt własny: {akcja: dodaj | edytuj | wydaj | zwrot, nr, …}. */
-         val wl: JSONObject? = null) {
+         val wl: JSONObject? = null,
+         /** Oznaczenie do wypożyczenia studentowi (numer środka = [numer]); z [cofnij] — usunięcie oznaczenia. Skrypt od wersji 8. */
+         val oznacz: Boolean? = null) {
     fun toJson(dev: String): JSONObject = JSONObject().apply {
         put("id", id); put("numer", numer); put("dev", dev); put("at", at)
         if (wl != null) put("wl", wl)
+        else if (oznacz != null) put("umowaOznacz", JSONObject().put("numer", numer).put("cofnij", cofnij))
         else if (zwrot != null) put(if (umowa) "umowaZwrot" else "zwrot", JSONObject().put("nr", zwrot).put("cofnij", cofnij))
         else if (add != null) put("add", JSONObject(add as Map<*, *>).put("numer", numer))
         else put("set", JSONObject().apply { set.forEach { (k, v) -> if (k == "zrealizujZM") put(k, v == "true") else put(k, v) } })
@@ -550,7 +568,9 @@ class Op(val id: String, val numer: String, val set: Map<String, String>, val co
             val add = o.optJSONObject("add")?.let { a -> HashMap<String, String>().also { m -> a.keys().forEach { k -> m[k] = a.opt(k).toString() } } }
             val uz = o.optJSONObject("umowaZwrot")
             val z = o.optJSONObject("zwrot") ?: uz
-            return Op(o.getString("id"), o.getString("numer"), set, o.optBoolean("confirmFixed"), add, o.optLong("at"), z?.optString("nr"), z?.optBoolean("cofnij") ?: false, uz != null, o.optJSONObject("wl"))
+            val oz = o.optJSONObject("umowaOznacz")
+            return Op(o.getString("id"), o.getString("numer"), set, o.optBoolean("confirmFixed"), add, o.optLong("at"), z?.optString("nr"),
+                (z ?: oz)?.optBoolean("cofnij") ?: false, uz != null, o.optJSONObject("wl"), if (oz != null) true else null)
         }
     }
 }
@@ -645,6 +665,10 @@ class Umowa(val f: MutableMap<String, String>) {
     val od get() = this["od"]
     val doDnia get() = this["do"]
     val returned get() = this["zwrocono"] == "true"
+    /** Oznaczony do wypożyczenia — umowy jeszcze nie ma (dane studenta do uzupełnienia w telefonie albo w arkuszu). */
+    val pending get() = nr.isBlank()
+    /** Sprzęt jest u studenta (umowa niezwrócona). */
+    val active get() = !pending && !returned
     fun state(today: String) = Loan.state(returned, doDnia, today)
 }
 

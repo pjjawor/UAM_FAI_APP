@@ -127,6 +127,15 @@ object Sync {
         flushAsync(ctx)
     }
 
+    /** Oznaczenie sprzętu do wypożyczenia studentowi (albo usunięcie oznaczenia) — działa też bez internetu. */
+    fun markUmowa(ctx: Context, numer: String, undo: Boolean = false) {
+        val op = Op(UUID.randomUUID().toString(), numer, emptyMap(), cofnij = undo, oznacz = true)
+        Queue.add(op)
+        Db.applyLocal(op)
+        changed()
+        flushAsync(ctx)
+    }
+
     /** Zwrot wypożyczenia studentowi (albo cofnięcie zwrotu) — jak zwrot rewersu. */
     fun returnUmowa(ctx: Context, u: Umowa, undo: Boolean = false) {
         val op = Op(UUID.randomUUID().toString(), u.numer, emptyMap(), zwrot = u.nr, cofnij = undo, umowa = true)
@@ -156,6 +165,8 @@ object Sync {
                 val o = r.optJSONObject("umowa") ?: throw IllegalStateException("Arkusz nie zna jeszcze umów — potrzebna nowa wersja skryptu (6)")
                 Db.applyServerUmowa(o)
                 umowa = Db.umowaByNr(o.optString("nr"))
+                // oznaczenie tego sprzętu czekające w telefonie jest już zbędne (umowa je zastąpiła)
+                Queue.remove(Queue.all().filter { q -> q.oznacz != null && Text.code(q.numer) == Text.code(o.optString("numer")) }.map { q -> q.id }.toSet())
                 // świeża baza (rejestr, „Zmiany”) — zapisana w telefonie
                 try { Db.applySnapshot(JSONObject(get(app, "snapshot")), app) } catch (_: Throwable) {}
                 umowa = Db.umowaByNr(o.optString("nr")) ?: umowa
@@ -253,7 +264,7 @@ object Sync {
     @Synchronized fun flush(ctx: Context) {
         while (true) {
             // sprzęt własny czeka w telefonie, dopóki arkusz nie ma skryptu w wersji 7
-            val batch = Queue.all().filter { it.wl == null || Db.script !in 1..6 }.take(40)
+            val batch = Queue.all().filter { (it.wl == null || Db.script !in 1..6) && (it.oznacz == null || Db.script !in 1..7) }.take(40)
             if (batch.isEmpty()) return
             val body = JSONObject().put("key", Prefs.key(ctx)).put("ops", JSONArray().apply { batch.forEach { put(it.toJson(Prefs.device(ctx))) } })
             val res = JSONObject(post(ctx, body.toString()))

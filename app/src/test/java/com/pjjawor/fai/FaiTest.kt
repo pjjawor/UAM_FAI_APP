@@ -13,6 +13,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -274,6 +275,46 @@ class FaiTest {
         assertTrue(u.returned)
         assertFalse(Db.loanByNr("R/2026/001")!!.returned)   // rewers nietknięty
         assertTrue(peselOk("44051401359")); assertFalse(peselOk("44051401358")); assertFalse(peselOk("4405140135"))
+    }
+
+    @Test fun markForStudentLoanOfflineAndReplacedByContract() {
+        Queue.clearForTest()
+        val numer = "PN/0350003"
+        assertNull(Db.umowaPending(numer))
+        val op = Op("m", numer, emptyMap(), oznacz = true)
+        val js = op.toJson("tel")
+        assertTrue(js.has("umowaOznacz") && !js.has("set") && !js.has("umowaZwrot"))
+        assertEquals(numer, js.getJSONObject("umowaOznacz").getString("numer"))
+        val back = Op.fromJson(js)
+        assertEquals(true, back.oznacz); assertFalse(back.cofnij); assertNull(back.zwrot)
+        Db.applyLocal(back)
+        val p = Db.umowaPending(numer)!!
+        assertTrue(p.pending && !p.active)
+        assertEquals("Projektor Epsilon", p["nazwa"].take(17))
+        // oznaczenie nie jest aktywną umową
+        assertNull(Db.umowyOf(numer).firstOrNull { it.active })
+        assertEquals(p, Db.umowyOf(numer).first())
+        // drugie oznaczenie — dalej jedno
+        Db.applyLocal(back)
+        assertEquals(1, Db.umowyOf(numer).size)
+        // umowa z arkusza zastępuje oznaczenie
+        Db.applyServerUmowa(JSONObject().put("nr", "U/2026/009").put("numer", numer).put("student", "Ola").put("zwrocono", false))
+        assertNull(Db.umowaPending(numer))
+        assertEquals("U/2026/009", Db.umowyOf(numer).single().nr)
+        // usunięcie oznaczenia (z serwera i lokalnie)
+        Db.applyServerUmowa(JSONObject().put("nr", "").put("numer", "PN/0332077").put("nazwa", "x"))
+        assertNotNull(Db.umowaPending("PN 0332077"))
+        Db.applyServerUmowa(JSONObject().put("nr", "").put("numer", "PN/0332077").put("usunieto", true))
+        assertNull(Db.umowaPending("PN/0332077"))
+        Db.applyLocal(Op("m2", "PN/0201449", emptyMap(), oznacz = true))
+        val undo = Op.fromJson(Op("m3", "PN/0201449", emptyMap(), cofnij = true, oznacz = true).toJson("tel"))
+        assertTrue(undo.cofnij)
+        Db.applyLocal(undo)
+        assertNull(Db.umowaPending("PN/0201449"))
+        // snapshot: wiersz bez numeru umowy, ale z numerem środka = oznaczenie
+        Db.applySnapshot(snapshot().put("script", 8).also { o -> o.getJSONArray("umowy").put(JSONArray(listOf("", "", "PN/0350003", "Projektor Epsilon", "", 1000, "", "", "", "", "", "", false, "", "", "", "", ""))) }, null)
+        assertNotNull(Db.umowaPending("PN/0350003"))
+        assertEquals(3, Db.umowy.size)
     }
 
     @Test fun createStudentLoanSendsOnceAndKeepsNoPersonalData() {
@@ -552,6 +593,29 @@ class FaiTest {
         assertTrue("formularz: $uTxt", uTxt.any { it.startsWith("✓ Projektor Epsilon") } && uTxt.contains("z oprogramowaniem i zasilaczem"))
         save(udlg.window!!.decorView.rootView, "fai_umowa_nowa.png", 3200)
         udlg.dismiss()
+        // oznaczony do wypożyczenia: karta przedmiotu z ramką „do wypożyczenia” i lista
+        Db.applySnapshot(snapshot().put("script", 8), null)
+        Db.applyServerUmowa(JSONObject().put("nr", "").put("numer", "PN/0350003").put("nazwa", "Projektor Epsilon").put("student", "Ola Wpisana"))
+        val oi = MainActivity::class.java.getDeclaredMethod("openItem", String::class.java); oi.isAccessible = true
+        oi.invoke(act, "PN/0350003")
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        val pc = texts(root)
+        assertTrue("oznaczony: $pc", pc.contains("Wypożyczenia") && pc.contains("Uzupełnij dane i utwórz umowę") && pc.contains("Usuń oznaczenie") && pc.contains("+ Wystaw rewers (pracownik)") && !pc.contains("+ Wypożycz studentowi (umowa)"))
+        save(root, "fai_oznaczony.png", 3200)
+        act.onBackPressed()
+        oi.invoke(act, "PN/0332077")
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        val ic = texts(root)
+        assertTrue("karta: $ic", ic.contains("+ Wystaw rewers (pracownik)") && ic.contains("+ Wypożycz studentowi (umowa)") && ic.any { it.contains("U/2026/002") } && ic.any { it.contains("R/2026/001") })
+        save(root, "fai_karta_wypozyczenia.png", 3200)
+        val ls = MainActivity::class.java.getDeclaredMethod("lendStudent", Item::class.java); ls.isAccessible = true
+        ls.invoke(act, Db.byNumer("PN/0332077"))
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        val ch = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog() as android.app.AlertDialog
+        val chItems = (0 until ch.listView.adapter.count).map { i -> ch.listView.adapter.getItem(i).toString() }
+        assertTrue("wybór: $chItems", chItems.any { it.startsWith("Wpiszę dane teraz") } && chItems.any { it.startsWith("Tylko oznacz") })
+        ch.dismiss()
+        act.onBackPressed()
         act.onBackPressed(); act.onBackPressed()
         // spoza listy pracowników: lista i ostrzeżenie w profilu
         os.invoke(act, "@off")
